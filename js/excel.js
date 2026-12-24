@@ -716,9 +716,9 @@ const A = (() => {
   }
 
   // ---- files and clipboard ---------------------------------------------------------------------
-  async function saveFile(name, text) {
+  async function saveFile(name, data) {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'application/octet-stream; charset=utf-8' }));
+    a.href = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream; charset=utf-8' })); // as the app itself does it in Safari; the ending of the name says what it is
     a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
@@ -1481,7 +1481,7 @@ const DO = {
   type() { if (A.writing() !== 'piece') typeNow(); },
   add: () => addExcel(),
   copy: (b) => A.copy(lines()).then((ok) => A.tell(b, ok ? '已複製' : '沒有複製到')),
-  csv: (b) => A.saveFile('StrForge_Export.csv', inColumns()).then(() => A.tell(b, '已匯出'), () => A.tell(b, '沒有匯出')),
+  export: (b) => A.saveFile('StrForge_Export.xlsx', workbook(inColumns())).then(() => A.tell(b, '已匯出'), () => A.tell(b, '沒有匯出')),
   nolist(b) { if (!A.takeBack(b)) changeList(() => []); },
 };
 
@@ -1644,12 +1644,50 @@ function openSheets() {
 const lines = () => S().list.map((x) => x[x.col] + '\n').join(''); // line ends as today
 // The file: the columns as they stand in the workbook, B and C side by side, one row for every entry, whichever of them the list shows.
 // What was put together in 原本 is a single text; it has a column of its own in front.
-const cell = (t) => (/[",\r\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t);
 function inColumns() {
   const [plain, rows] = [true, false].map((want) => S().list.filter((x) => (x.col === 'text') === want));
   const names = [...new Set(rows.flatMap((x) => Object.keys(x.cut)))].sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
-  const columns = [...(plain.length ? [plain.map((x) => x.text)] : []), ...names.map((c) => rows.map((x) => x[c]))];
-  return Array.from({ length: Math.max(plain.length, rows.length) }, (_, i) => columns.map((texts) => cell(texts[i] ?? '')).join(',') + '\n').join('');
+  return [...(plain.length ? [plain.map((x) => x.text)] : []), ...names.map((c) => rows.map((x) => x[c] ?? ''))];
+}
+// An .xlsx with one sheet. Every cell is text, so 0001 and 1E05 stay as they are, and every column is as wide as its longest text.
+function workbook(columns) {
+  const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', PACK = 'http://schemas.openxmlformats.org/package/2006/', TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';
+  const safe = (t) => t.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '').replace(/_(?=x[\da-f]{4}_)/gi, '_x005F_').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); // _x0041_ would be read as A
+  const name = (c) => (c > 25 ? name(Math.floor(c / 26) - 1) : '') + String.fromCharCode(65 + (c % 26)), pen = document.createElement('canvas').getContext('2d'), ids = new Map();
+  pen.font = '13.333px Arial'; // 10 points, a digit counts as 7 pixels: the unit of the widths
+  const cols = columns.map((list, c) => `<col min="${c + 1}" max="${c + 1}" width="${Math.min(80, Math.max(9, list.reduce((w, t) => Math.max(w, pen.measureText(t).width), 0) / 7 + 2)).toFixed(2)}" style="1" customWidth="1"/>`);
+  const rows = Array.from({ length: Math.max(...columns.map((list) => list.length)) }, (_, i) => `<row r="${i + 1}">${columns.map((list, c) => {
+    if (!list[i]) return '';
+    if (!ids.has(list[i])) ids.set(list[i], ids.size);
+    return `<c r="${name(c)}${i + 1}" s="1" t="s"><v>${ids.get(list[i])}</v></c>`;
+  }).join('')}</row>`);
+  const area = `A1:${name(columns.length - 1)}${rows.length}`, cells = columns.reduce((n, list) => n + list.filter(Boolean).length, 0);
+  return zip([
+    ['[Content_Types].xml', `${XML}<Types xmlns="${PACK}content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${TYPE}sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${TYPE}worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${TYPE}styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="${TYPE}sharedStrings+xml"/></Types>`],
+    ['_rels/.rels', `${XML}<Relationships xmlns="${PACK}relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `${XML}<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets><sheet name="清單" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="${PACK}relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId3" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`],
+    ['xl/worksheets/sheet1.xml', `${XML}<worksheet xmlns="${MAIN}"><dimension ref="${area}"/><cols>${cols.join('')}</cols><sheetData>${rows.join('')}</sheetData><ignoredErrors><ignoredError sqref="${area}" numberStoredAsText="1"/></ignoredErrors></worksheet>`],
+    ['xl/styles.xml', `${XML}<styleSheet xmlns="${MAIN}"><fonts count="1"><font><sz val="10"/><name val="Arial"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+    ['xl/sharedStrings.xml', `${XML}<sst xmlns="${MAIN}" count="${cells}" uniqueCount="${ids.size}">${[...ids.keys()].map((t) => `<si><t${/^\s|\s$|\n/.test(t) ? ' xml:space="preserve"' : ''}>${safe(t)}</t></si>`).join('')}</sst>`],
+  ]);
+}
+// The files go in as they are, not packed: not every phone can do that, and they are small.
+function zip(files) {
+  const utf8 = new TextEncoder(), bytes = (...fields) => Uint8Array.from(fields.flatMap(([value, size]) => Array.from({ length: size }, (_, i) => (value >>> (8 * i)) & 255)));
+  const sums = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+  const out = [], index = [];
+  let at = 0, size = 0;
+  for (const [name, text] of files) {
+    const n = utf8.encode(name), data = utf8.encode(text), sum = ~data.reduce((c, b) => sums[(c ^ b) & 255] ^ (c >>> 8), -1) >>> 0;
+    const about = [[20, 2], [0, 2], [0, 2], [0, 2], [33, 2], [sum, 4], [data.length, 4], [data.length, 4], [n.length, 2], [0, 2]]; // version, flags, not packed, 0:00, 1 January 1980, sum, size twice, name, nothing more
+    const head = bytes([0x04034b50, 4], ...about), line = bytes([0x02014b50, 4], [20, 2], ...about, [0, 2], [0, 2], [0, 2], [0, 4], [at, 4]);
+    out.push(head, n, data);
+    index.push(line, n);
+    at += head.length + n.length + data.length;
+    size += line.length + n.length;
+  }
+  return new Blob([...out, ...index, bytes([0x06054b50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [at, 4], [0, 2])]);
 }
 let listed_at = 0; // how far 清單 was scrolled
 // The heading of a column: on the open sheet, or as it was when the entry was made.
@@ -1666,7 +1704,7 @@ function drawList() {
       const text = x[x.col];
       let p = 0;
       return `<li${shown && x.col !== shown ? ' class="other"' : ''}><em>${i + 1}</em><span style="font-size:${size(text)}px">${x.cut[x.col].map((n) => `<u>${esc(text.slice(p, p += n))}</u>`).join('')}</span><button data-remove="${i}" data-of="${list.length}" aria-label="移除 ${esc(text)}">${ICON.close}</button></li>`;
-    }).join('')}</ol><div class="foot three"><button class="btn" data-do="nolist">清空</button><button class="btn" data-do="copy">複製</button><button class="btn main" data-do="csv">匯出 CSV</button></div>`;
+    }).join('')}</ol><div class="foot three"><button class="btn" data-do="nolist">清空</button><button class="btn" data-do="copy">複製</button><button class="btn main" data-do="export">匯出 Excel</button></div>`;
   $('.list').scrollTop = listed_at;
   $('.list').onscroll = (e) => { listed_at = e.target.scrollTop; };
 }
