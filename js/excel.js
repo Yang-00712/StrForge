@@ -17,7 +17,7 @@ const K = (() => {
   const isFill = (c, i) => c[i] === 'X' && i > 0 && (c[i + 1] === 'X' || c[i - 1] === 'X' || !isLetter(c[i + 1]));
 
   // Looks at many codes of the same length at once and returns where nearly all of them have a seam.
-  // pairs: the two letters in front of the number are known to be one type (FT PT TV).
+  // pairs: the two letters in front of the number are known to be one type (FT PT TV), 'apart': known to be the A or B of a pump and a type.
   function seams(codes, pairs = false) {
     const n = codes[0].length, cuts = new Set();
     const share = (test) => { let hits = 0; for (const c of codes) if (test(c)) hits++; return hits / codes.length; };
@@ -46,12 +46,12 @@ const K = (() => {
       front = end - 1;
       if (most((c) => isLetter(c[end - 2]))) {
         const first = kinds(end - 2, end - 1), second = kinds(end - 1, end), state = [...first].every((l) => /[GHLX]/i.test(l)), same = first.size === 1 && second.size > 1; // same: always the A of P101A
-        const alone = state || same || (!pairs && kinds(end - 2, end).size > Math.max(first.size, second.size));
+        const alone = pairs === 'apart' || state || same || (!pairs && kinds(end - 2, end).size > Math.max(first.size, second.size));
         // Three letters that belong together (VLV FLG): the first is not a state, and it changes with the two behind it or stands behind a mark.
         const third = kinds(end - 3, end - 2), whole = most((c) => isLetter(c[end - 3]) && !isFill(c, end - 3)) && ![...third].every((l) => /[GHLX]/i.test(l)) && ((third.size > 1 && kinds(end - 3, end).size === kinds(end - 2, end).size) || most((c) => isMark(c[end - 4])));
         if (whole) front = end - 3;
         else if (!alone) front = end - 2;
-        else if ((state || !same) && first.size <= 4 && share((c) => isLetter(c[end - 2]) && c[end - 2] !== 'X') >= .95) { cuts.add(front); front--; }
+        else if ((state || !same || pairs === 'apart') && first.size <= 4 && share((c) => isLetter(c[end - 2]) && c[end - 2] !== 'X') >= .95) { cuts.add(front); front--; }
       }
       cuts.add(front);
     }
@@ -173,18 +173,28 @@ const R = (() => {
   // 82T034 → where each run of letters, digits or marks ends: [2, 3, 6]
   const runs = (t) => [...t.matchAll(/[A-Za-z]+|\d+|[^A-Za-z\d]/g)].map((m) => m.index + m[0].length);
   const look = (t) => t.replace(/[A-Za-z]/g, 'a').replace(/\d/g, '0');
+  const sort = (ch) => (/\d/.test(ch ?? '') ? 1 : /[A-Za-z]/.test(ch ?? '') ? 2 : 0); // a figure, a letter or a mark
   const sorted = (list, key) => { const all = new Map(); for (const x of list) { const k = key(x); if (all.has(k)) all.get(k).push(x); else all.set(k, [x]); } return all; };
   // One slip of the pen among eight rows, or one row in a hundred, does not change a rule.
-  const enough = (right, all) => all - right <= Math.max(all > 7 ? 1 : 0, all * .01);
+  const enough = (right, all, part = .01) => all - right <= Math.max(all > 7 ? 1 : 0, all * part);
+  const some = (rows) => { const every = Math.ceil(rows.length / 400); return rows.filter((_, i) => i % every === 0); };
+
+  // How often a[i] is b[j].
+  function equal(rows) {
+    const n = rows[0][0].length, m = rows[0][1].length, all = new Uint32Array(n * m);
+    for (const [a, b] of rows) for (let i = 0; i < n; i++) { const ch = a.charCodeAt(i); for (let j = 0; j < m; j++) if (b.charCodeAt(j) === ch) all[i * m + j]++; }
+    return all;
+  }
 
   // Which characters of b are taken over from a. rows: [a, b], every a of one length and every b of one length.
   // → for each place of b the place in a, or -1. A few long pieces are more likely than many short ones, and pieces that end where a run ends.
-  function takenOver(rows) {
+  function takenOver(rows, { may = () => true, part, alike = equal(rows) } = {}) {
     const n = rows[0][0].length, m = rows[0][1].length, count = rows.length;
-    const same = Array.from({ length: n }, (_, i) => Array.from({ length: m }, (_, j) => enough(rows.reduce((k, [a, b]) => k + (a[i] === b[j]), 0), count)));
-    const still = Array.from({ length: m }, (_, j) => enough(Math.max(...[...sorted(rows, ([, b]) => b[j]).values()].map((l) => l.length)), count));
+    const same = Array.from({ length: n }, (_, i) => Array.from({ length: m }, (_, j) => may(i, j) && enough(alike[i * m + j], count, part)));
+    // Always the same, unless a place of a tells the odd rows as well: SV once beside eight CV.
+    const still = Array.from({ length: m }, (_, j) => { const most = Math.max(...[...sorted(rows, ([, b]) => b[j]).values()].map((l) => l.length)); return enough(most, count) && !Array.from({ length: n }, (_, i) => alike[i * m + j]).some((k) => k > most); });
     const seams = (size, x) => { const at = Array(size + 1).fill(0); for (const r of rows) { at[0]++; for (const e of runs(r[x])) at[e]++; } return at.map((k) => k >= count / 2); };
-    const inA = seams(n, 0), inB = seams(m, 1), edge = (i, j) => (inA[i] ? .4 : .8) + (inB[j] ? 0 : .3), worth = (j) => (still[j] ? .5 : 3), NO = -1e9;
+    const inA = seams(n, 0), inB = seams(m, 1), edge = (i, j) => (inA[i] ? .4 : .8) + (inB[j] ? 0 : .3), worth = (j) => (still[j] && count > 1 ? .5 : 3), again1 = count > 1 ? 1 : 3, NO = -1e9;
     const table = () => Array.from({ length: n + 1 }, () => [NO, NO]);
     // best[i][s]: the best way so far when the last character taken over was a[i - 1]; s: it was the one just before.
     let best = table();
@@ -196,7 +206,7 @@ const R = (() => {
         const v = best[i][s], end = s ? edge(i, j) : 0;
         if (v === NO) continue;
         put(i, 0, v - end, [i, s, -1]);
-        for (let k = 0; k < n; k++) if (same[k][j]) put(k + 1, 1, worth(j) + (s && k === i ? v : v - end - edge(k, j) - (k < i ? 1 : 0)), [i, s, k]);
+        for (let k = 0; k < n; k++) if (same[k][j]) put(k + 1, 1, worth(j) + (s && k === i ? v : v - end - edge(k, j) - (k < i ? again1 : 0)), [i, s, k]);
       }
       back.push(came);
       best = next;
@@ -206,6 +216,12 @@ const R = (() => {
     const from = Array(m);
     for (let j = m - 1; j >= 0; j--) { const [i, s, k] = back[j][at[0]][at[1]]; from[j] = k; at = [i, s]; }
     return from;
+  }
+
+  // One pair, typed by hand: the F of 7001FT301 has nothing to do with the F of F01. What stands behind the equipment in a, from cut on, is taken over once: where the longer piece of it is, else the last one.
+  function once(from, cut) {
+    const on = (j) => from[j] >= cut && from[j + 1] === from[j] + 1, long = from.map((_, j) => { let p = j, q = j; while (on(p - 1)) p--; while (on(q)) q++; return q - p; });
+    return from.map((i, j) => (i >= cut && from.some((k, x) => k === i && (long[x] > long[j] || (long[x] === long[j] && x > j))) ? -1 : i));
   }
 
   // The usual text under every key, and how often each place of it is right. entries: [key, text]
@@ -220,6 +236,7 @@ const R = (() => {
     for (const [key, text] of entries) { const g = all.get(key); for (let j = 0; j < w; j++) if (g.text[j] === text[j]) g.right[j]++; }
     return all;
   }
+  const sure = (g, j) => g.right[j] >= g.size * .9 || (g.size > 3 && g.right[j] === g.size - 1);
   const letters = (a, end) => a.slice(end).replace(/\d+/g, '0');
   // How likely two pieces of equipment have the same character in place j although their fronts differ: any two, or two that follow each other in the file (a number that counts along).
   function chance(list, j, k) {
@@ -229,53 +246,170 @@ const R = (() => {
     return Math.max(any, pairs ? same / pairs : 1);
   }
 
+  // How many pieces of equipment differ from another one only in the letter behind the number (P101B beside P101A), where the front is shorter than that.
+  function twins(list, k) {
+    const seen = new Set(); let more = 0;
+    for (const [stem, , ends] of list) {
+      const own = stem.replace(/(\d)[^A-Za-z\d]?[A-Za-z][^A-Za-z\d]?$/, '$1');
+      if (ends[k] === undefined || ends[k] >= own.length) continue;
+      if (seen.has(own)) more++; else seen.add(own);
+    }
+    return more;
+  }
+
   // The codes of one length. endsOf(a): where the end of the code (type and number) can begin; what stands before it names the equipment.
-  function group(rows, endsOf) {
-    const every = Math.ceil(rows.length / 400), from = takenOver(rows.filter((_, i) => i % every === 0)), [n, m] = rows[0].map((t) => t.length);
+  function group(rows, endsOf, from = null) {
+    const [n, m] = rows[0].map((t) => t.length), again = !from;
+    let out = [];
+    if (again) {
+      const list = some(rows), alike = equal(list);
+      from = takenOver(list, { alike });
+      if (rows.length === 1) {
+        // One pair: behind the longest piece of the equipment stands what belongs to the component, and it comes from the end of a only.
+        const cut = endsOf(rows[0][0])[0];
+        let at = 0, most = 0;
+        from = once(from, cut);
+        from.forEach((i, j) => { let k = 0; while (i >= 0 && i + k < cut && from[j + k] === i + k) k++; if (k > most) [most, at] = [k, j + k]; });
+        const there = most ? once(takenOver(list, { alike, may: (i, j) => (i < cut) === (j < at) }), cut) : from;
+        const own = (l) => l.filter((i) => i >= cut).length;
+        if (own(there) && own(there) >= own(from)) from = there; // F01-P1101-1: there it stands in front
+      }
+      if (rows.length > 30 && alike.some((k) => !enough(k, list.length) && enough(k, list.length, .05))) {
+        // A character too many or too few in one of the two codes: such rows do not go by any rule and would hide it.
+        const near = takenOver(list, { alike, part: .05 }).flatMap((i, j) => (i < 0 ? [] : [[i, j]])), odd = ([a, b]) => { let k = 0; for (const [i, j] of near) k += a[i] !== b[j]; return k > Math.max(2, near.length / 4); };
+        const fine = list.some(odd) ? rows.filter((r) => !odd(r)) : rows;
+        if (fine.length < rows.length && fine.length >= rows.length * .95) { out = rows.filter(odd); rows = fine; from = takenOver(some(rows)); }
+      }
+    }
     const own = from.flatMap((i, j) => (i < 0 ? [j] : [])), w = own.length, over = from.flatMap((i, j) => (i < 0 ? [] : [[i, j]]));
     const fit = rows.filter(([a, b]) => over.every(([i, j]) => a[i] === b[j])), rest = (b) => { let t = ''; for (const j of own) t += b[j]; return t; };
+    const ends = fit.map(([a]) => endsOf(a)), alike = (x, size) => { const first = fit[0]?.[x] ?? '', all = Array(size).fill(0); for (const r of fit) { const t = r[x]; for (let i = 0; i < size; i++) if (t[i] === first[i]) all[i]++; } return all; }, sameA = alike(0, n), sameB = alike(1, m);
+    // P1101A and P1101B are two pumps, the G and the L of P1101 are not. The equipment that has both letters tells whether the letter in front of the type belongs to its name.
+    const first = new Map(), both = new Map();
+    fit.forEach(([a], k) => { const [p, q] = ends[k]; if (q === undefined) return; const name = a.slice(0, p), l = a.slice(p, q), f = first.get(name); if (f === undefined) first.set(name, l); else if (f !== l) both.set(name, []); });
+    if (both.size) fit.forEach(([a, b], k) => { const [p, q] = ends[k]; if (q !== undefined) both.get(a.slice(0, p))?.push([a.slice(0, q), rest(b)]); });
+    let differ = 0;
+    for (const l of both.values()) { const [x, ...more] = usual(l, w).values(); differ += more.some((y) => x.text.some((ch, j) => ch !== y.text[j] && x.right[j] >= x.size * .9 && y.right[j] >= y.size * .9)); }
     let best = null;
-    for (const which of [0, 1]) {
-      const end = (a) => { const list = endsOf(a); return list[Math.min(which, list.length - 1)]; }, stems = usual(fit.map(([a, b]) => [a.slice(0, end(a)), rest(b)]), w);
-      const free = own.map((_, j) => { let right = 0; for (const g of stems.values()) right += g.right[j]; return !enough(right, fit.length); }); // not the same on every row of one piece of equipment
-      if (!best || free.filter(Boolean).length < best.free.filter(Boolean).length) best = { end, stems, free };
+    for (const which of differ > both.size * .1 ? [1] : [0, 1]) {
+      const end = (a, list = endsOf(a)) => list[Math.min(which, list.length - 1)], stems = usual(fit.map(([a, b], k) => [a.slice(0, end(a, ends[k])), rest(b)]), w);
+      // Not the same on every row of one piece of equipment. A number belongs to the equipment all the same when only a few have two.
+      const free = own.map((_, j) => {
+        let right = 0, digits = 0, many = 0, odd = 0;
+        for (const g of stems.values()) right += g.right[j];
+        if (enough(right, fit.length)) return false;
+        for (const g of stems.values()) { digits += g.text[j] >= '0' && g.text[j] <= '9'; if (g.size > 1) { many++; odd += g.right[j] < g.size; } }
+        return digits <= stems.size / 2 || odd > many * .2;
+      });
+      if (!best || free.filter(Boolean).length < best.free.filter(Boolean).length) best = { end, stems, free, which };
       if (!free.some(Boolean)) break;
     }
-    const { end, stems, free } = best, list = [...stems].map(([stem, g]) => [stem, g.text, [0, ...runs(stem)].slice(0, -1)]);
+    // The same name on two sheets: is it one piece of equipment, or does every sheet have its own? null: nothing tells.
+    const at = new Map(), two = new Map(), change = Array(w).fill(0), loose = best.free.some(Boolean); let again1 = 0;
+    fit.forEach(([a, b, s], k) => {
+      const name = a.slice(0, best.end(a, ends[k])), x = at.get(name);
+      if (!x) at.set(name, [s, b]); else if (x[0] !== s) { if (!two.has(name)) two.set(name, [s, b]); } else if (loose) { again1++; own.forEach((p, j) => { change[j] += b[p] !== x[1][p]; }); }
+    });
+    const changes = best.free.map((x, j) => x && change[j] > again1 * .01), others = [...two].filter(([name, [, b]]) => own.some((p, j) => !changes[j] && b[p] !== at.get(name)[1][p])).length;
+    // Only sheets that have different texts otherwise tell that it is the same one.
+    let told; const roams = () => {
+      if (told === undefined) {
+        const most = two.size ? usual(fit.map(([, b, s]) => [s, rest(b)]), w) : null; let same = 0;
+        for (const [name, [s, b]] of two) { const [s1, b1] = at.get(name), x = most.get(s1).text, y = most.get(s).text; same += own.every((p, j) => changes[j] || b[p] === b1[p]) && own.some((_, j) => !changes[j] && x[j] !== y[j]); }
+        told = others + same < 1 || (others === 1 && same < 9) ? null : others <= (others + same) * .1;
+      }
+      return told;
+    };
+    const { end, stems, which } = best, own1 = others > 0 && roams() === false, free = own1 ? changes : best.free, list = [...stems].map(([stem, g]) => [stem, g.text, [0, ...runs(stem)].slice(0, -1)]);
     // How much of the front settles each place: nothing (it is always the same), the first run, the first two runs …
     const level = Array(w).fill(-1), tables = [];
     for (let k = 0; k < 9 && level.some((x, j) => x < 0 && !free[j]); k++) {
       const table = usual(list.filter(([, , ends]) => ends[k] !== undefined).map(([stem, t, ends]) => [stem.slice(0, ends[k]), t]), w), more = [...table.values()].filter((g) => g.size > 1), all = more.reduce((s, g) => s + g.size, 0);
       tables.push(table);
-      if (more.length > (k ? 1 : 0)) level.forEach((x, j) => { if (x < 0 && !free[j] && all - more.reduce((s, g) => s + g.right[j], 0) <= all * .01 && (!k || chance(list, j, k) ** (all - more.length) < .001)) level[j] = k; });
+      // P101A and P101B are one witness for what goes with P, not two
+      const told = k ? all - more.length - twins(list, k) : 0;
+      if (more.length > (k ? 1 : 0)) level.forEach((x, j) => { if (x < 0 && !free[j] && all - more.reduce((s, g) => s + g.right[j], 0) <= all * .01 && (!k || chance(list, j, k) ** told < .001)) level[j] = k; });
     }
+    // -1 stands beside A and -2 beside B, whatever is in front of it.
+    const sign = (a, [p, q] = endsOf(a)) => (q === undefined ? '' : a.slice(p, q)), signs = first.size && level.some((x, j) => x < 0 && !free[j]) ? usual([...new Map(fit.map(([a, b], k) => [a.slice(0, end(a, ends[k])), [sign(a, ends[k]), stems.get(a.slice(0, end(a, ends[k]))).text]])).values()], w) : new Map();
+    const more = [...signs.values()].filter((g) => g.size > 1), all = more.reduce((s, g) => s + g.size, 0);
+    const bySign = level.map((x, j) => x < 0 && !free[j] && more.length > 1 && all - more.reduce((s, g) => s + g.right[j], 0) <= all * .01 && [...sorted(list, ([, t]) => t[j]).values()].reduce((s, l) => s + (l.length / list.length) ** 2, 0) ** (all - more.length) < .001);
     // What changes on one piece of equipment can go with the letters at the end: F is 10, V is 20.
     const kinds = usual(free.some(Boolean) ? fit.map(([a, b]) => [letters(a, end(a)), rest(b)]) : [], w), byKind = free.map((x, j) => x && enough([...kinds.values()].reduce((s, g) => s + g.right[j], 0), fit.length));
-    return { n, from, own, end, stems, level, tables, free, kinds, byKind, rows: rows.length, fits: fit.length, had: (i, ch) => fit.some(([a]) => a[i] === ch), still: from.map((_, j) => enough(fit.filter(([, b]) => b[j] === fit[0][1][j]).length, fit.length)),
-      digit: own.map((_, j) => list.filter(([, t]) => /\d/.test(t[j])).length > list.length / 2),
-      // what is always the same in a and is not taken over
-      left: Array.from({ length: n }, (_, i) => (fit.length && !from.includes(i) && enough(fit.filter(([a]) => a[i] === fit[0][0][i]).length, fit.length) ? fit[0][0][i] : '')) };
+    // FLG beside F: the word belongs together, the F in it is not taken over. Else a new letter would get the rest of another word. The G of GFLG goes with G and L alike: not a part of the word.
+    if (again && byKind.some(Boolean)) {
+      const [a, b] = fit[0], cut = end(a), apart = [];
+      for (const x of b.matchAll(/[A-Za-z]{2,}/g)) {
+        const ps = Array.from(x[0], (_, i) => x.index + i), mine = ps.filter((p) => byKind[own.indexOf(p)]), text = (b) => mine.map((p) => b[p]).join('');
+        if (mine.length) for (const p of ps) if (from[p] >= cut && new Set(fit.map((r) => r[1][p])).size > 1 && enough([...usual(fit.map(([, b]) => [text(b), b[p]]), 1).values()].reduce((s, g) => s + g.right[0], 0), fit.length)) apart.push(p);
+      }
+      if (apart.length) return { ...group(rows, endsOf, from.map((i, p) => (apart.includes(p) ? -1 : i))), out };
+    }
+    // Where the other code goes on with something else, and the words of these rows: PT → at which places of the word that is so.
+    const apartAt = new Set(from.flatMap((i, j) => (i < 0 ? [] : [from[j - 1] === i - 1 ? 0 : i, from[j + 1] === i + 1 ? 0 : i + 1]))), words = new Map();
+    for (const [a] of fit) for (const m of a.matchAll(/[A-Za-z]+/g)) { const at = words.get(m[0]) ?? words.set(m[0], new Set()).get(m[0]); for (const k of apartAt) if (k > m.index && k < m.index + m[0].length) at.add(k - m.index); }
+    const seen = [], cuts = new Set(fit.map(([a], k) => end(a, ends[k]))), signed = ends.some((l) => l.length > 1), known = (a) => { const e = end(a); return a.length !== n || cuts.has(e) ? e : endsOf(a).find((x) => cuts.has(x)) ?? e; }; // LPG-F01: its end begins at the F, not at the G, when all others do
+    // Is a built like the rows here? T1201F1 is not one of T101F10. V184AF01 is one of V1840F01: behind the later one of both ends it looks the same. states: the file has GF01 and LF01, then T12GF01 is not T12G with F01.
+    const behind = new Map(), fits = (a, states) => {
+      const e = end(a), alike = (m) => { const l = look(a.slice(m)), key = m + l; if (!behind.has(key)) behind.set(key, fit.some(([t]) => look(t.slice(m)) === l)); return behind.get(key); };
+      return cuts.has(e) || (!states && cuts.has(known(a))) || [...cuts].some((x) => alike(Math.max(e, x)) && !(states && x > e && /[GHLX]/i.test(a.slice(e, x))));
+    };
+    return { n, out, from, own, end: known, stems, level, tables, free, kinds, byKind, sign, front: (a) => endsOf(a)[0], signs, bySign, lone: which || both.size > 2 ? null : new Map([...first].filter(([name]) => !both.has(name))), roams, own1, tails: new Set(fit.map(([a], k) => look(a.slice(end(a, ends[k]))))), which, signed, fitsIn: fits, words, shapes: new Set(fit.map(([a]) => look(a))),
+      // where the other code goes on with something else, and a begins or ends a run of figures or letters
+      plain: from.filter((i) => i >= 0).every((i, k, l) => !k || i === l[k - 1] + 1) && from.findLastIndex((i) => i >= 0) - from.findIndex((i) => i >= 0) === from.filter((i) => i >= 0).length - 1, // one stretch of a, with something in front of it or behind it
+      breaks: [...apartAt].filter((k) => k > 0 && k < n && fit.length && sort(fit[0][0][k]) !== sort(fit[0][0][k - 1])), same: sameA.map((k, i) => (fit.length && enough(k, fit.length) ? fit[0][0][i] : '')), rows: rows.length, fits: fit.length, had: (i, ch) => (seen[i] ??= new Set(fit.map(([a]) => a[i]))).has(ch), hadWord: (word) => fit.some(([a]) => letters(a, end(a)) === word), still: sameB.map((k) => enough(k, fit.length)), not: new Set(), looks: () => new Set(fit.map(([a]) => look(a))),
+      digit: own.map((_, j) => list.reduce((k, [, t]) => k + (t[j] >= '0' && t[j] <= '9'), 0) > list.length / 2),
+      // what is always the same in a and is not taken over; the marks that are always there
+      left: sameA.map((k, i) => (fit.length && !from.includes(i) && enough(k, fit.length) ? fit[0][0][i] : '')),
+      marks: sameA.map((k, i) => (fit.length && enough(k, fit.length) && /[^A-Za-z\d]/.test(fit[0][0][i]) ? fit[0][0][i] : '')), one: fit[0] };
+  }
+  // What is always the same can stand in both codes all the same: L in P101LF01 and KH_P101_L_F010. Only when it is a whole run in one of them: the 700 of 7001 in M0470000 is chance.
+  // → for each place of b the place in a, or -1
+  function sameText({ one: [a, b], left, still, from }) {
+    const at = takenOver([[a, b]], { may: (i, j) => left[i] && still[j] && from[j] < 0 }), [inA, inB] = [a, b].map((t) => { const cuts = new Set([0, ...runs(t)]); return (p, q) => cuts.has(p) && cuts.has(q); });
+    for (let j = 0, k; j < at.length; j = k) {
+      k = j + 1;
+      if (at[j] < 0) continue;
+      while (at[k] === at[k - 1] + 1) k++;
+      const x = inA(at[j], at[k - 1] + 1), y = inB(j, k);
+      if (!(x && y) && !((x || y) && (k - j > 1 || /[A-Za-z]/.test(b[j])))) at.fill(-1, j, k);
+    }
+    return at;
   }
 
   function learn(rows, endsOf) {
     const groups = [];
+    const taken = (list) => takenOver(some(list)).filter((i) => i >= 0).length, lists = [];
     for (const list of sorted(rows, ([a, b]) => a.length + ' ' + b.length).values()) {
-      const g = group(list, endsOf), looks = enough(g.fits, g.rows) ? null : sorted(list, ([a]) => look(a));
+      // Two plants can have codes of the same lengths, and E27F10 is as long as E110F1. Then more of a is found in b when each of the two is looked at alone.
+      const looks = (list, x) => [...sorted(list, (r) => look(r[x])).values()].filter((l) => l.length > Math.max(7, list.length * .05)), apart = (list, x) => { const few = looks(some(list), x), k = few.length > 1 && few.length < 7 && taken(list) + 1; return k && few.every((l) => taken(l) > k) ? looks(list, x) : null; };
+      for (const one of apart(list, 1) ?? [list]) { const two = apart(one, 0); if (two) lists.push(...two.map((l) => [l, look(l[0][0])])); else lists.push([one]); }
+    }
+    for (const [list, own] of lists) {
+      const g = group(list, endsOf), looks = own || enough(g.fits, g.rows) ? null : sorted(list, ([a]) => look(a));
       if (looks?.size > 1) for (const [k, own] of looks) { const x = group(own, endsOf); if (x.fits > x.rows * .9) groups.push({ ...x, look: k }); } // two formats of the same lengths
-      else if (g.fits > g.rows * .9) groups.push(g);
+      else if (g.fits > g.rows * .9) groups.push(own ? { ...g, look: own } : g);
+      // K8F10 beside many like C12F1: not a slip of the pen, but built in another way.
+      const usual = g.out.length ? g.looks() : null, other = usual ? [...sorted(g.out, ([a]) => look(a))].filter(([k]) => !usual.has(k)) : [];
+      for (const [k, l] of other) { g.not.add(k); const x = l.length > 2 && group(l, endsOf); if (x && x.fits === x.rows) groups.push({ ...x, look: k }); }
     }
     const goes = (g, [a, b]) => g.n === a.length && g.from.length === b.length && g.from.every((i, j) => i < 0 || a[i] === b[j]);
+    // Has every component something of its own in b, or every type (same: of one type)? Then one pair does not tell it for the others.
+    const loose = (same) => groups.some((g) => g.rows * 20 >= rows.length && g.free.some((x, j) => x && !(same && g.byKind[j])));
     return {
+      loose,
       of: (a) => of(groups, a),
+      joined: (pair, a) => joined(groups, pair, a),
       fits: (list) => list.filter((r) => groups.some((g) => goes(g, r))).length >= list.length * .9,
       // The same rule on one sheet: what never changes there although it does on others, as the letters in front of all codes of one plant.
       on(list) {
         const all = new Map(), house = (g) => { if (!all.has(g)) all.set(g, sameHere(g, list.filter((r) => goes(g, r)))); return all.get(g); };
-        return { of: (a) => of(groups, a, house) };
+        return { loose, of: (a) => of(groups, a, house, (g) => list.some((r) => goes(g, r))), joined: (pair, a) => joined(groups, pair, a, house, (g) => list.some((r) => goes(g, r))) };
       },
     };
   }
-  // → for each place that is not taken over: the character that stands there on the whole sheet, null where the rule is often wrong on this sheet, undefined: as everywhere
+  // → for each place that is not taken over: the character that stands there on the whole sheet, null where the rule is often wrong on this sheet, undefined: as everywhere.
+  // about(k, front): does the sheet have codes that begin like this (k: how many runs)?
   function sameHere(g, rows) {
     const here = usual(rows.map(([a, b]) => [a.slice(0, g.end(a)), g.own.map((p) => b[p]).join('')]), g.own.length), texts = [...here.values()].map((x) => x.text), fixed = Array(g.own.length), every = [...g.stems.values()].map((x) => x.text);
     g.level.forEach((k, j) => {
@@ -285,47 +419,108 @@ const R = (() => {
     });
     for (let j = 0; j < g.own.length;) {
       let k = j + 1;
-      while (k < g.own.length && g.own[k] === g.own[k - 1] + 1) k++;
-      const part = (t) => t.slice(j, k).join(''), one = texts.length && part(texts[0]), alike = [...sorted(every, part).values()].reduce((n, l) => n + (l.length / every.length) ** 2, 0);
-      if (alike ** (texts.length - 1) < .001 && texts.every((t) => part(t) === one)) for (let x = j; x < k; x++) fixed[x] = texts[0][x];
+      while (k < g.own.length && g.own[k] === g.own[k - 1] + 1 && g.free[k] === g.free[j]) k++;
+      const part = (t) => t.slice(j, k).join(''), one = texts.length && part(texts[0]), all = sorted(every, part), alike = Math.min((all.get(one)?.length ?? 0) / every.length, [...all.values()].reduce((n, l) => n + (l.length / every.length) ** 2, 0));
+      const each = !g.free.slice(j, k).some(Boolean) || [...here.values()].every((x) => x.right.slice(j, k).every((n) => n === x.size)); // what a component has for itself is the same here only when it is on every row
+      if (each && alike ** (texts.length - 1) < .001 && texts.every((t) => part(t) === one)) for (let x = j; x < k; x++) fixed[x] = texts[0][x];
       j = k;
     }
-    return fixed;
+    const fronts = [];
+    return { fixed, has: (stem) => here.has(stem), one: texts.length > 1 ? texts[0].map((ch, j) => (texts.every((t) => t[j] === ch) ? ch : null)) : [], about: (k, front) => (fronts[k] ??= new Set([...here.keys()].map((stem) => stem.slice(0, [0, ...runs(stem)][k])))).has(front) };
   }
 
+  // Codes of another length that are meant like this: enough of them, or several pieces of equipment with rows of their own. A slip of the pen stands alone.
+  const meant = (h, g) => h.rows * 20 >= g.rows || (h.stems.size > 1 && h.rows > h.stems.size * 3);
+  // Codes with 6" and with 10": the numbers that have more or fewer figures in other rows of the same kind. → [{ i, j: the place in b, more, less: how many, values }]
+  function lengthsOf(g, alike) {
+    const cut = (h) => { const b = h.one[1], all = runs(b); return all.map((j, k) => ({ i: all[k - 1] ?? 0, j, kind: look(b[j - 1]) })); }, mine = cut(g), found = [];
+    for (const h of alike) {
+      if (h.from.length === g.from.length || !meant(h, g)) continue;
+      const theirs = cut(h), odd = theirs.length === mine.length && theirs.every((x, k) => x.kind === mine[k].kind) ? mine.flatMap((x, k) => (x.j - x.i === theirs[k].j - theirs[k].i ? [] : [k])) : [];
+      if (odd.length !== 1 || mine[odd[0]].kind !== '0') continue;
+      const { i, j } = mine[odd[0]], y = theirs[odd[0]], by = (y.j - y.i) - (j - i), js = h.own.flatMap((p, k) => (p >= y.i && p < y.j ? [k] : [])), old = found.find((x) => x.i === i), more = () => (js.length === y.j - y.i ? values(h, js) : []);
+      if (old) { old.more = Math.max(old.more, by); old.less = Math.max(old.less, -by); const { values: first } = old; old.values = () => [...first(), ...more()]; } else found.push({ i, j, more: Math.max(0, by), less: Math.max(0, -by), values: more });
+    }
+    return found;
+  }
+
+  // Is every number of b that gets a digit from the run [p, q) of a a part of this run?
+  function wholeRun({ from, one: [, b] }, p, q) {
+    return [...b.matchAll(/\d+/g)].every((x) => { const all = from.slice(x.index, x.index + x[0].length), mine = all.filter((i) => i >= p && i < q); return !mine.length || mine.length === all.length; });
+  }
   // The code beside a, as far as the rows tell, or null: { text: its characters, null where they do not tell, from: for each the place in a, or -1,
-  //   boxes: [{ i, j, digits, most, values }] what is to be typed, unsure: known from one piece of equipment only }
-  function of(groups, a, house) {
+  //   boxes: [{ i, j, digits, most, over, values }] what is to be typed, over: how many figures in front of it a longer number may cover, unsure: known from one piece of equipment only,
+  //   end: where the name of the equipment ends in a, lengths: of the codes beside such ones, roams(): is a name on two sheets the same equipment (null: nothing tells) }
+  function of(groups, a, house, here = () => false) {
     const near = (g) => { let most = 0; for (const stem of g.stems.keys()) { let k = 0; while (k < stem.length && stem[k] === a[k]) k++; most = Math.max(most, k); } return most; };
-    const alike = groups.filter((g) => g.n === a.length && (!g.look || g.look === look(a)));
+    const states = groups.some((g) => g.signed); // where the file has GF01 and LF01, T12GF01 is not T12G with F01
+    // Would the other code cut a number or a word of a in two? 2: yes, 1: P104XF01 where nothing has an X: who knows; the A of P104AF01 is the letter of a pump.
+    const torn = (g) => (g.shapes.has(look(a)) ? 0 : Math.max(0, ...g.breaks.map((k) => {
+      if (!sort(a[k]) || sort(a[k]) !== sort(a[k - 1])) return 0;
+      let [p, q] = [k, k];
+      while (sort(a[p - 1]) === 2) p--;
+      while (sort(a[q]) === 2) q++;
+      const word = a.slice(p, q), own = groups.flatMap((h) => h.words.get(word) ?? []);
+      if (sort(a[k]) === 2 && own.some((at) => at.has(k - p))) return 0;
+      return sort(a[k]) === 1 || own.length ? 2 : /^[A-D]$/i.test(a.slice(p, k)) && groups.some((h) => h.words.has(a.slice(k, q))) ? 0 : 1;
+    })));
+    const alike = groups.filter((g) => g.n === a.length && (!g.look || g.look === look(a)) && !(g.not.size && g.not.has(look(a))) && g.fitsIn(a, states) && torn(g) < 2 && !g.marks.some((ch, i) => ch && /[A-Za-z\d]/.test(a[i]))); // P101A-F1 is not built like P101-F10, nor T1201F1 like T101F10
     if (!alike.length) return whole(groups, a);
-    // F009 is F9 beside it, T68XXX is T68: a zero or an X where this group always has something else, but another one or the place next to it does not take it over.
-    const filling = (g, i) => g.from.includes(i) && (alike.some((h) => h !== g && h.left[i] === a[i]) || (/[0X]/.test(a[i]) && (g.left[i - 1] === a[i] || g.left[i + 1] === a[i]))) && !g.had(i, a[i]);
-    const fitting = alike.map((g) => ({ g, odd: g.left.some((ch, i) => (ch && ch !== a[i]) || (!ch && filling(g, i))), known: g.stems.has(a.slice(0, g.end(a))), near: 0 }));
-    if (fitting.length > 1) { fitting.forEach((x) => { x.near = near(x.g); }); fitting.sort((x, y) => x.odd - y.odd || y.known - x.known || y.near - x.near || y.g.rows - x.g.rows); }
-    const { g, odd } = fitting[0], { own, digit } = g;
-    let wide = null;
+    // F009 is F9 beside it, T68XXX is T68: a zero or an X where this group always has something else, but another one, or the zero in front of it or the X behind it, does not take it over.
+    const filling = (g, i) => g.from.includes(i) && (alike.some((h) => h !== g && h.left[i] === a[i]) || (a[i] === '0' && g.left[i - 1] === '0') || (a[i] === 'X' && g.left[i + 1] === 'X')) && !g.had(i, a[i]);
+    const large = Math.max(...alike.map((g) => g.rows)) / 20, fitting = alike.map((g) => ({ g, slip: g.rows < 3 && g.rows < large, odd: g.left.some((ch, i) => (ch && ch !== a[i]) || (!ch && filling(g, i))), known: g.stems.has(a.slice(0, g.end(a))), here: here(g), near: 0, strange: 0 }));
+    // P1101AV23 and T1102SV23 look alike: the ones that have had such a letter in front of the type come first.
+    if (fitting.length > 1) { fitting.forEach((x) => { x.near = near(x.g); x.strange = [...x.g.sign(a)].filter((ch, i) => /[A-Za-z]/.test(ch) && !x.g.had(x.g.front(a) + i, ch)).length; }); fitting.sort((x, y) => x.slip - y.slip || x.odd - y.odd || y.known - x.known || x.strange - y.strange || y.here - x.here || y.near - x.near || y.g.rows - x.g.rows); }
+    const { g, odd } = fitting[0], { own, digit } = g, end = g.end(a), put = new Map(), open = [];
+    let wide = null, changed = torn(g) > 0; // changed: a character that is the same on every row; nobody knows what that does to the other code
     if (odd) for (let i = 0; i < a.length; i++) {
       if (filling(g, i)) return null;
-      if (!/\d/.test(g.left[i]) || !/\d/.test(a[i]) || a[i] === g.left[i]) continue;
-      // Only a part of a number is taken over and the other part is new. With zeros in front it is taken over as it is: F100.
-      let [p, q] = [i, i + 1];
-      while (/\d/.test(a[p - 1])) p--;
-      while (/\d/.test(a[q])) q++;
-      const k = Array.from({ length: q - p }, (_, x) => p + x).find((x) => g.from.includes(x));
-      if (k === undefined) continue;
-      if (k < i || g.left.slice(p, k).some((ch) => ch !== '0')) return null;
-      if (!wide) { while (a[p] === '0') p++; wide = [p, k]; }
+      if (!g.left[i] || a[i] === g.left[i]) continue;
+      const to = (g.like ??= sameText(g)).indexOf(i);
+      if (to >= 0) { put.set(to, a[i]); changed = true; continue; }
+      let [p, q] = [i, i + 1], k = -1;
+      if (/\d/.test(g.left[i]) && /\d/.test(a[i])) {
+        while (/\d/.test(a[p - 1])) p--;
+        while (/\d/.test(a[q])) q++;
+        k = Array.from({ length: q - p }, (_, x) => p + x).find((x) => g.from.includes(x)) ?? -1;
+      }
+      // Only a part of a number is taken over and the other part is new. With zeros in front it is taken over as it is: F100. The number of this component (015 where all are tens) is not known then.
+      if (k > i && g.left.slice(p, k).every((ch) => ch === '0')) { if (!wide) { while (a[p] === '0') p++; wide = [p, k]; } }
+      else if (k >= 0 && i >= end) open.push([p, q]);
+      else if (k >= 0 && !wholeRun(g, p, q)) return null; // K8001 beside T101: who knows what stands beside T201
+      else changed = true;
     }
-    const end = g.end(a), stem = a.slice(0, end), ends = [0, ...runs(stem)].slice(0, -1), known = g.stems.get(stem), only = !known && g.stems.size === 1 ? [...g.stems.values()][0] : null;
-    const text = g.from.map((i) => (i < 0 ? null : a[i])), firm = new Set(), fixed = house?.(g) ?? [];
+    for (const x of a.matchAll(/\d+/g)) {
+      if (g.rows === 1 && x.index >= end) continue; // the number of this component; that of one pair says nothing
+      let q = x.index;
+      while (q < x.index + x[0].length && g.same[q]) q++;
+      if (g.same.slice(x.index, q).every((ch, k) => ch === a[x.index + k])) continue;
+      for (let j = 0, k; j < own.length; j = k) {
+        for (k = j + 1; own[k] === own[k - 1] + 1 && digit[k] && digit[j]; k++);
+        const n = k - j, t = own.slice(j, k).map((p) => (g.still[p] ? g.one[1][p] : ' ')).join('');
+        if (n > 1 && digit[j] && n <= q - x.index && t === g.same.slice(x.index, x.index + n).join('') && !own.slice(j, k).some((p) => put.has(p))) { own.slice(j, k).forEach((p, y) => put.set(p, a[x.index + y])); changed = true; }
+      }
+    }
+    // CON where the others are FLG and VLV: only its C is taken over, a guess
+    for (const x of a.matchAll(/[A-Za-z]{2,}/g)) if (x.index >= end) { const taken = Array.from(x[0], (_, i) => g.from.includes(x.index + i)); if (taken.includes(true) && taken.includes(false) && !g.hadWord(letters(a, end))) changed = true; }
+    // L is LLQ and F is FL beside it: a letter that no such code has had says nothing about the rest of its word
+    const tail = end - /(?:^|[^A-Za-z])[A-Za-z]$/.test(a.slice(0, end)); // with the G of P1305G
+    if (g.from.some((i, j) => i >= tail && /[A-Za-z]/.test(a[i]) && [j - 1, j + 1].some((k) => g.from[k] < 0 && /[A-Za-z]/.test(g.one[1][k])) && !g.had(i, a[i]))) changed = true;
+    if (!g.plain && !g.tails.has(look(a.slice(end)))) changed = true; // K6HF21 beside E27HF1: as long, and nothing in the file is built like it
+    const stem = a.slice(0, end), { fixed = [], about, has, one = [] } = house?.(g) ?? {}, ends = [0, ...runs(stem)].slice(0, -1), known = g.own1 && has && !has(stem) ? undefined : g.stems.get(stem), only = !known && g.stems.size === 1 ? [...g.stems.values()][0] : null;
+    const text = g.from.map((i) => (i < 0 ? null : a[i])), firm = new Set(), strange = g.lone && (g.lone.get(stem) ?? g.sign(a)) !== g.sign(a); // a letter in front of the type that this equipment has not had
+    // Only P1101B is in the file and nothing in it has two such letters: nobody knows whether what stands beside it counts for P1101A. GAS beside G is not beside L.
+    if (strange && own.some((p, j) => !g.free[j] && !g.bySign[j] && !g.still[p] && (!/^[GHLX]?$/i.test(g.sign(a)) || (!digit[j] && [p - 1, p + 1].some((q) => g.from[q] >= end && g.from[q] < end + g.sign(a).length))))) changed = true;
     own.forEach((p, j) => {
-      if (fixed[j]) { text[p] = fixed[j]; firm.add(p); return; }
+      const k = g.level[j], front = a.slice(0, ends[k] ?? a.length), t = g.free[j] ? (g.byKind[j] ? g.kinds.get(letters(a, end)) : null) : (known && !(strange && g.bySign[j]) && sure(known, j) ? known : null) ?? only ?? (g.bySign[j] ? g.signs.get(g.sign(a)) : g.tables[k]?.get(front));
+      // An area this sheet does not have: then the other sheets know better what stands there.
+      if (put.has(p) || (fixed[j] && !(k > 0 && t && sure(t, j) && !about(k, front)))) { text[p] = put.get(p) ?? fixed[j]; firm.add(p); return; }
       if (fixed[j] === null && !known) return;
-      const t = g.free[j] ? (g.byKind[j] ? g.kinds.get(letters(a, end)) : null) : known ?? only ?? g.tables[g.level[j]]?.get(a.slice(0, ends[g.level[j]] ?? a.length));
-      if (t && t.right[j] >= t.size * .9) text[p] = t.text[j];
-      if (g.free[j] || known || (!only && g.level[j] >= 0 && g.level[j] < 2)) firm.add(p);
+      if (t && sure(t, j)) text[p] = t.text[j];
+      if (g.free[j] || known || (!only && (g.bySign[j] || (g.level[j] >= 0 && g.level[j] < 2)))) firm.add(p);
     });
+    // D618 is on another sheet, with U1; here all have U2.
+    if (known && has && !has(stem) && own.some((p, j) => one[j] && text[p] === known.text[j] && one[j] !== text[p]) && g.roams() === null) changed = true;
     // A number that counts through the plant is open as a whole, from the first digit that goes with this equipment. With one piece of equipment to go by, every long number is taken for one.
     const stretches = [];
     own.forEach((p, j) => { const l = stretches.at(-1); if (digit[j] && l && l.at(-1) === p - 1) l.push(p); else if (digit[j]) stretches.push([p]); });
@@ -333,7 +528,9 @@ const R = (() => {
     // 1F, B1: letters beside an open place are open with it, unless they are the same everywhere.
     const loose = (j) => !digit[j] && !g.free[j] && !known && g.level[j] !== 0;
     for (let again = true; again;) { again = false; own.forEach((p, j) => { if (text[p] !== null && loose(j) && ((own.includes(p - 1) && text[p - 1] === null) || (own.includes(p + 1) && text[p + 1] === null))) { text[p] = null; again = true; } }); }
-    const boxes = [];
+    const vary = lengthsOf(g, alike), boxes = [];
+    // 6" beside 10": the number is open as a whole.
+    for (const { i, j } of vary) if (own.some((p) => p >= i && p < j && text[p] === null)) for (let p = i; p < j; p++) if (own.includes(p)) text[p] = null;
     for (const p of own) {
       if (text[p] !== null) continue;
       const l = boxes.at(-1);
@@ -344,14 +541,77 @@ const R = (() => {
       b.digits = js.every((j) => digit[j]);
       b.loose = js.some((j) => g.free[j] && !g.byKind[j]); // goes with this one component, not with the equipment
       b.most = b.j - b.i;
-      if (b.digits) for (let p = b.i - 1; (own.includes(p) || g.still[p]) && /^\d$/.test(text[p]); p--) b.most++; // 0120 can become 1230
+      b.over = 0;
+      if (b.digits) {
+        let p = b.i - 1;
+        for (; (own.includes(p) || g.still[p]) && /^\d$/.test(text[p]); p--) { b.most++; b.over++; } // 0120 can become 1230
+        const k = own.indexOf(p + 1), first = k < 0 ? [text[p + 1]] : [...g.stems.values()].map((s) => s.text[k]);
+        if (!/^\d$/.test(text[p] ?? '') && !first.includes('0')) b.most++; // no zeros in front: D98 can become D100
+      }
+      else {
+        for (let p = b.j; own.includes(p) && text[p] === 'X'; p++) b.most++; // FT30XXX can become FT301AX
+        if (digit[js[0]]) for (let p = b.i - 1; (own.includes(p) || g.still[p]) && /^\d$/.test(text[p]); p--) b.most++; // 02-A1A can become 10-A1A
+      }
       b.values = values(g, js);
+      b.kind = js.some((j) => g.byKind[j]); // goes with the letters at the end
+      for (const v of vary) if (v.i >= b.i && v.j <= b.j) { b.least = (b.least ?? b.j - b.i) - v.less; b.most += v.more; if (v.i === b.i && v.j === b.j) b.values = [...new Set([...b.values, ...v.values()])].sort((x, y) => x - y); }
     }
+    for (const [p, q] of open) for (let j = 0, k; j < text.length; j = k + 1) {
+      const from = (x) => g.from[x] >= p && g.from[x] < q;
+      for (k = j; from(k); k++) text[k] = null;
+      if (k > j) boxes.push({ i: j, j: k, digits: true, loose: true, most: k - j, values: [] });
+    }
+    boxes.sort((x, y) => x.i - y.i);
+    const lengths = new Set(alike.filter((h) => meant(h, g)).map((h) => h.from.length));
     if (wide) { // the figures of F100 that are zeros elsewhere
       const [p, k] = wide, at = g.from.indexOf(k), n = k - p;
-      return { text: [...text.slice(0, at), ...a.slice(p, k), ...text.slice(at)], from: [...g.from.slice(0, at), ...Array.from({ length: n }, (_, x) => p + x), ...g.from.slice(at)], boxes: boxes.map((b) => (b.i < at ? b : { ...b, i: b.i + n, j: b.j + n })), unsure: !!only && own.length > 0 };
+      return { g, end, lengths, roams: g.roams, text: [...text.slice(0, at), ...a.slice(p, k), ...text.slice(at)], from: [...g.from.slice(0, at), ...Array.from({ length: n }, (_, x) => p + x), ...g.from.slice(at)], boxes: boxes.map((b) => (b.i < at ? b : { ...b, i: b.i + n, j: b.j + n })), unsure: changed || (!!only && own.length > 0) };
     }
-    return { text, from: g.from, boxes, unsure: !!only && own.length > 0 };
+    return { g, end, lengths, roams: g.roams, text, from: g.from, boxes, unsure: changed || (!!only && own.length > 0) };
+  }
+  // Where in b the part begins that goes with the type and the number: nothing behind it depends on the equipment. -1: there is no such place.
+  function rear(g) {
+    if (g.rear === undefined) {
+      const cut = g.end(g.one[0]), k = (j) => g.own.indexOf(j), mine = (j) => (g.from[j] < 0 ? g.free[k(j)] || g.bySign[k(j)] : g.from[j] >= cut), at = g.from.findIndex((_, j) => mine(j));
+      g.rear = at < 0 || g.from.some((_, j) => j > at && !mine(j) && (g.from[j] >= 0 || !g.still[j])) ? -1 : at;
+      while (g.rear > 0 && /\d/.test(g.one[1][g.rear]) && g.from[g.rear - 1] < 0 && g.still[g.rear - 1] && g.one[1][g.rear - 1] === '0') g.rear--; // the zero of 01-F, where others have 10-F
+    }
+    return g.rear;
+  }
+  // Does the same stand in front of F01-G and of V02 on every piece of equipment that has both?
+  function sameFront(g, h) {
+    if (g === h) return true;
+    const fronts = (g) => (g.fronts ??= new Map([...g.stems].flatMap(([stem, t]) => { const l = g.from.slice(0, rear(g)).map((i, j) => (i < 0 ? t.text[g.own.indexOf(j)] : stem[i])); return l.includes(undefined) ? [] : [[g.which ? stem.replace(/[A-Za-z]$/, '') : stem, l.join('')]]; })));
+    if (rear(g) < 0 || rear(h) < 0) return false;
+    const mine = fronts(g), both = [...fronts(h)].filter(([stem]) => mine.has(stem));
+    return both.length > 1 && enough(both.filter(([stem, t]) => mine.get(stem) === t).length, both.length);
+  }
+  // The code beside a for equipment that no row has, from one pair of it that was typed by hand: the front is the one of this pair, type and number go by the rule of all the others.
+  function joined(groups, [one, two], a, house, here = () => false) {
+    // What stands behind the equipment beside t, as if it were equipment of the group g.
+    const behind = (g, t) => {
+      const cut = g.end(t), end = t.slice(cut), front = [...(g.lone ?? [])].find(([, l]) => l === g.sign(t))?.[0] ?? g.one[0].slice(0, g.end(g.one[0]));
+      const x = g.tails.has(look(end)) && front.length + end.length === g.n ? of(groups, front + end, house, here) : null, p = x?.g ? rear(x.g) : -1;
+      return p < 0 || x.text.length !== x.g.from.length ? null : { g: x.g, cut, text: x.text.slice(p), from: x.from.slice(p).map((i) => (i < 0 ? -1 : i - front.length + cut)), boxes: x.boxes.filter((m) => m.i >= p).map((m) => ({ ...m, i: m.i - p, j: m.j - p })), unsure: x.unsure };
+    };
+    const order = groups.map((g) => [g, here(g)]).sort(([x, p], [y, q]) => q - p || y.rows - x.rows).map(([g]) => g), kind = ({ text }) => look(text.map((ch) => ch ?? '?').join('')).replace(/a+/g, 'a').replace(/0+/g, '0');
+    let mine;
+    if (!order.some((g) => { mine = behind(g, one); return mine && mine.text.length < two.length && mine.text.every((ch, j) => ch === null || ch === two[two.length - mine.text.length + j]); })) return null;
+    const n = two.length - mine.text.length, next = order.reduce((x, g) => { if (x) return x; const y = behind(g, a); return y && (kind(y) === kind(mine) || y.text.includes(null) || mine.text.includes(null) || sameFront(mine.g, y.g)) ? y : null; }, null);
+    if (!next) return null;
+    // A type that is not in the file: its word is known from this pair.
+    if (letters(one, mine.cut) === letters(a, next.cut) && next.text.length === mine.text.length) for (const m of next.boxes) if (m.kind && !m.loose) for (let j = m.i; j < m.j; j++) next.text[j] = two[n + j];
+    const was = one.slice(0, mine.cut), now = a.slice(0, next.cut), front = takenOver([[was, two.slice(0, n)]]), text = [...two.slice(0, n)];
+    if (was.length !== now.length) return null;
+    // The L beside the G that was typed: it is put in where the G stands. Nobody knows what else changes with it when something in the front is not taken over and not the same everywhere, or when it is a number.
+    let unsure = next.unsure;
+    [...now].forEach((ch, i) => {
+      if (ch === was[i]) return;
+      const js = front.flatMap((k, j) => (k === i ? [j] : []));
+      js.forEach((j) => { text[j] = ch; });
+      if (!js.length || !/[A-Za-z]/.test(ch) || next.g.own.some((p) => p < rear(next.g) && !next.g.still[p])) unsure = true;
+    });
+    return { end: next.cut, lengths: new Set([two.length]), roams: () => null, text: [...text, ...next.text], from: [...front, ...next.from], boxes: next.boxes.filter((m) => next.text.slice(m.i, m.j).includes(null)).map((m) => ({ ...m, i: m.i + n, j: m.j + n })), unsure };
   }
   // What stands in these places elsewhere, when a few texts come back again and again: 1 2 3.
   function values(g, js) {
@@ -367,8 +627,11 @@ const R = (() => {
     };
     const all = groups.map(around), [one] = all;
     if (!one || new Set(all.map((x) => JSON.stringify(x))).size > 1 || a.length <= one.p + one.q) return null;
-    const { p, q, before, behind } = one, text = before === null ? a.slice(p, a.length - q) : before + a + behind;
-    return { text: [...text], from: [...text].map((_, j) => (before === null ? j + p : j < p || j >= p + a.length ? -1 : j - p)), boxes: [], unsure: false };
+    const { p, q, before, behind } = one, [g] = groups;
+    // What is left out begins with a - on every row and here with a figure: P9-T1201F01-1201 beside P9-T101F01-101 = T101F01
+    if (before === null && g.one && ((p && sort(a[p - 1]) !== sort(g.one[0][p - 1])) || (q && sort(a[a.length - q]) !== sort(g.one[0][g.n - q])))) return null;
+    const text = before === null ? a.slice(p, a.length - q) : before + a + behind;
+    return { text: [...text], from: [...text].map((_, j) => (before === null ? j + p : j < p || j >= p + a.length ? -1 : j - p)), boxes: [], roams: () => null, unsure: false };
   }
 
   return { learn };
@@ -778,7 +1041,7 @@ const A = (() => {
   }
 
   // ---- the list belongs to the app: plain texts ---------------------------------------------------
-  // An entry in here: { col: the column shown, B: 'M99…', C: '0001…', cut: { B: [lengths], C: [lengths] }, heads: { B: '16碼', C: '元件編號' } };
+  // An entry in here: { col: the column shown, made: the one it was put together in, B: 'M99…', C: '0001…', cut: { B: [lengths], C: [lengths] }, heads: { B: '16碼', C: '元件編號' } };
   // one that did not come from Excel: { col: 'text', text: '…', cut: { text: [length] } }
   const PLAIN = 'text';
   const texts = () => state.list.map((x) => x[x.col]);
@@ -876,7 +1139,7 @@ const A = (() => {
     if (!key || !writer) return;
     if (key === 'shift') { state.lower = !state.lower; keep(); drawPad(); return; }
     if (key === 'abc') { writer.kind = 'text'; drawPad(); return; }
-    if (key === 'done' || key === 'next') return finish();
+    if (key === 'done' || key === 'next') { const { next } = writer; finish(); return key === 'next' ? next?.() : undefined; }
     const w = writer, all = marked || key === 'clear', now = w.get();
     marked = false;
     if (w.over) {
@@ -1177,7 +1440,14 @@ function book(n) {
   return books.get(n);
 }
 // Two formats can have the same length. Here they differ by how many digits stand at the end and how many letters behind them …
-const form = (t) => t.length + '/' + /(\d*)([A-Za-z]{0,3})$/.exec(t).slice(1).map((x) => x.length).join('/');
+const form = (t) => {
+  const n = t.length, letter = (ch) => (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+  let i = n;
+  while (i && n - i < 3 && letter(t[i - 1])) i--;
+  let j = i;
+  while (j && t[j - 1] >= '0' && t[j - 1] <= '9') j--;
+  return `${n}/${i - j}/${n - i}`;
+};
 // … and here by where there are letters and where digits, which is needed only when a sheet mixes two kinds.
 const look = (t) => t.replace(/[A-Za-z]/g, 'a').replace(/\d/g, '0');
 function plan(text, c = S().column, s = at) {
@@ -1186,7 +1456,7 @@ function plan(text, c = S().column, s = at) {
     if (!plans.has(key)) {
       const z = idle(text, c, s), bare = (list) => (z ? list.map((t) => t.slice(0, -z)) : list), here = bare(codes(c, s).map((r) => r[c]).filter((t) => t.length === text.length && like(t))), own = onePerGroup(here);
       if (!books.has(mine)) books.set(mine, book(text.length).filter(like));
-      const others = bare(books.get(mine)), cuts = own.length ? K.autoCuts(own, others, pairsOfLetters(here)) : K.autoCuts(others);
+      const others = bare(books.get(mine)), letters = pumps(mine, kind) > 2 ? 'apart' : pairsOfLetters(here), cuts = own.length ? K.autoCuts(own, others, letters) : K.autoCuts(others, [], letters);
       plans.set(key, z ? [...cuts, text.length - z] : cuts);
     }
     return plans.get(key);
@@ -1199,7 +1469,10 @@ function idle(text, c = S().column, s = at) {
   const zeros = /[A-Za-z]\d{1,4}[A-Za-z]{1,2}(0{1,3})$/.exec(text)?.[1] ?? '';
   if (!zeros) return 0;
   const mine = form(text), key = [s, c, mine, 'idle'].join(' ');
-  if (!pairs.has(key)) pairs.set(key, codes(c, s).every((r) => form(r[c]) !== mine || r[c].endsWith(zeros)));
+  if (!pairs.has(key)) {
+    const end = (k) => k.slice(k.indexOf('/')), rows = codes(c, s).filter((r) => form(r[c]) === mine);
+    pairs.set(key, (rows.length ? rows : codes(c, s).filter((r) => end(form(r[c])) === end(mine))).every((r) => r[c].endsWith(zeros)));
+  }
   return pairs.get(key) ? zeros.length : 0;
 }
 // The pieces without them.
@@ -1221,9 +1494,79 @@ function pairsOfLetters(list) {
   const more = [...seen.values()].filter((x) => x.second.size > 1);
   return more.length > 2 && more.filter((x) => x.first.size > 1 && x.numbers.size === x.codes).length > more.length * .5;
 }
+// The codes of the workbook by their kind (form or look), sorted once.
+function ofKind(kind) {
+  const key = kind === form ? 'by form' : 'by look';
+  if (!books.has(key)) {
+    const seen = new Map();
+    for (const t of known) { const k = kind(t), list = seen.get(k); if (list) list.push(t); else seen.set(k, [t]); }
+    books.set(key, seen);
+  }
+  return books.get(key);
+}
+// Is a code of the file built like this one: letters, figures and marks in the same places?
+function built(text, c, s) {
+  const mine = look(text), key = 'built ' + mine;
+  if (!books.has(key)) books.set(key, codes(c, s).some((r) => r[c].length === text.length && look(r[c]) === mine) || ofKind(look).has(mine));
+  return books.get(key);
+}
+// Has this equipment codes with the type alone behind its name, P1206F01?
+function alone(name) {
+  if (!books.has('alone')) books.set('alone', new Set([...known].flatMap((t) => /^(.*[^A-Za-z])[A-Za-z]\d+[A-Za-z]?$/.exec(t)?.[1] ?? [])));
+  return books.get('alone').has(name);
+}
+// The A of P1206AF01 names a pump of its own, with its own numbers. The G of P1206GF01 does not, nor the S of T1109SV01, where T1109F01 is there as well.
+const isPump = (parts, tail) => tail.state >= 0 && tail.state < tail.type && !K.isState(parts[tail.state]) && !alone(parts.slice(0, tail.state).join('')) && pumps(form(parts.join('')), form) > 0;
+// P1206A and P1206B are two pumps, S is the spare one: in this workbook the same numbers come with both letters. Then the letter is a piece of its own on every sheet, also where each pump of the sheet is there with one letter only.
+// The S and the C of SV and CV are not: P1206 has F and V alone as well. Nor the A and the C of AA AP CP CT, where every letter has other ones behind it. With SV CV BV DV alone there is no A.
+// → how many pieces of equipment show it, 0 when most of them do not
+function pumps(mine, kind) {
+  const key = 'pumps ' + mine;
+  if (!books.has(key)) {
+    const seen = new Map();
+    let only = true;
+    for (const t of ofKind(kind).get(mine) ?? []) {
+      const m = /^(.*?)([A-Za-z])([A-Za-z])(\d+)[A-Za-z]?$/.exec(t);
+      if (!m) continue;
+      if (!(only = /[A-DS]/i.test(m[2]))) break;
+      if (!seen.has(m[1])) seen.set(m[1], { first: new Set(), types: new Map(), numbers: new Set(), codes: 0 });
+      const own = seen.get(m[1]);
+      own.first.add(m[2]);
+      own.numbers.add(m[4]);
+      own.codes++;
+      if (!own.types.has(m[3])) own.types.set(m[3], new Set());
+      own.types.get(m[3]).add(m[2]);
+    }
+    const more = only ? [...seen].filter(([, x]) => x.first.size > 1) : [];
+    books.set(key, more.filter(([name, x]) => x.numbers.size < x.codes && (x.first.has('A') || x.first.has('a')) && !alone(name) && [...x.types.values()].filter((l) => l.size > 1).length * 2 >= x.types.size).length > more.length * .5 ? more.length : 0);
+  }
+  return books.get(key);
+}
 function auto(text, c = S().column, s = at) {
+  const like = known.has(text) || built(text, c, s) ? null : cutLike(text, c, s); // P9-T1201-V-002 is as long as P9-T101-LF-001
+  if (like) return like;
   const cuts = plan(text, c, s);
-  return cuts.length && K.tailOf(said(text, K.cutAt(text, cuts), c, s)).number >= 0 ? cuts : K.autoCuts([text]);
+  if (cuts.length && K.tailOf(said(text, K.cutAt(text, cuts), c, s)).number >= 0) return cuts;
+  const z = idle(text, c, s), own = z ? K.autoCuts([text.slice(0, -z)]) : []; // no other code is as long: what is known of its end still holds
+  if (own.length) return [...own, text.length - z];
+  // P1101ASV01 where all types of the file have one letter: cut like P1101AV01, the A is the pump
+  const q = text.length - (/[^A-Za-z\d]?\d{1,4}[A-Za-z]?$/.exec(text)?.[0].length ?? 0);
+  if (/[A-Za-z]{3}$/.test(text.slice(0, q))) for (const n of [1, 2]) {
+    const one = text.slice(0, q - 1 - n) + text.slice(q - 1), at = ofKind(look).has(look(one)) ? plan(one, c, s) : [];
+    if (at.length && K.tailOf(K.cutAt(one, at)).state >= 0) return at.map((x) => (x > q - 1 - n ? x + n : x));
+  }
+  return K.autoCuts([text]);
+}
+// P12001AF01 where the file has P1201AF01, P1101AF10 where it has P1101AF9 at most: the same but for the length of a number, so it is cut in the same places.
+function cutLike(text, c, s) {
+  const runs = (l) => l.match(/a+|0+|[^a0]/g) ?? [], mine = look(text), shape = (l) => l.replace(/0+/g, '0'), n = runs(mine);
+  if (!books.has('shapes')) { const all = new Map(); for (const l of ofKind(look).keys()) { const k = shape(l); if (all.has(k)) all.get(k).push(l); else all.set(k, [l]); } books.set('shapes', all); }
+  const far = (l) => runs(l).reduce((d, r, i) => d + Math.abs(r.length - n[i].length), 0), [best] = (books.get('shapes').get(shape(mine)) ?? []).filter((l) => l !== mine).map((l) => [far(l), l]).sort((x, y) => x[0] - y[0] || ofKind(look).get(y[1]).length - ofKind(look).get(x[1]).length);
+  if (!best || best[0] > 2) return null;
+  const one = ofKind(look).get(best[1])[0], cuts = plan(one, c, s), found = new Set();
+  if (!cuts.length || K.tailOf(K.cutAt(one, cuts)).number < 0) return null;
+  runs(best[1]).reduce(([p, q], r, i) => { for (const x of cuts) if (x === p) found.add(q); else if (x > p && x < p + r.length && r.length === n[i].length) found.add(q + x - p); return [p + r.length, q + n[i].length]; }, [0, 0]);
+  return [...found].filter((x) => x > 0 && x < text.length).sort((x, y) => x - y);
 }
 
 // Cuts made by hand: cuts[length] = [{ cuts, seam }]. They count for every code of that length whose pieces begin with the same kind of character.
@@ -1312,13 +1655,21 @@ function found(text, c, o, rule = true) {
   if (!twins.has(key)) {
     // Only on sheets that have this equipment: working out the cuts of 150 sheets takes seconds. What follows the stem has one number at most; it can stand right behind the digits of the stem.
     const stem = text.slice(0, endOf(text, auto(text, c), c)), begins = [stem.replace(/\D+$/, ''), begin(stem)].map((x) => c + x);
-    let there = src.sheets[at].rows?.find((r) => r[c] === text && r[o])?.[o] ?? null;
-    if (!there) for (const s of new Set([at, ...src.sheets.keys()])) {
-      const near = begins.some((x) => src.sheets[s].begins?.has(x)) ? twinOn(s, text, c, o) : null;
-      if (near) { there = rule && near.rows && toRule(near, s, text, c, o) ? null : near.text; break; }
+    const itself = (s) => s.rows?.find((r) => r[c] === text && r[o])?.[o] ?? null;
+    let there = itself(src.sheets[at]), unsure = false, from = at;
+    if (!there) {
+      let other = null;
+      if (known.has(text)) for (const s of src.sheets) if ((other = itself(s))) break;
+      for (const s of new Set([at, ...src.sheets.keys()])) {
+        const near = begins.some((x) => src.sheets[s].begins?.has(x)) ? twinOn(s, text, c, o) : null;
+        if (other && (!near || s !== at || other.startsWith(stemOf(near.text, o)))) { there = other; from = null; break; } // the row itself, on another sheet; the same name can be other equipment there
+        if (near) { there = rule && near.rows && toRule(near, s, text, c, o) ? null : near.text; unsure = !!there && !!near.unsure; from = s; break; }
+      }
     }
+    // D618 of another sheet: U1-D618 there and U2 on all rows here. The names that are on two sheets tell whether it is the same one.
+    if (there && from !== at) { const x = ruleOf(c, o).of(text); if (x?.text.some((ch, p) => ch !== there[p])) { const same = x.roams(); if (same === false) there = null; else if (same === null && x.text.some((ch, p) => ch !== null && ch !== there[p])) unsure = true; } }
     const own = there || !rule ? null : complete(ruled(text, c, o));
-    twins.set(key, { text: there ?? own, by: there ? 'file' : own ? 'rule' : '' });
+    twins.set(key, { text: there ?? own, by: there ? 'file' : own ? 'rule' : '', unsure });
   }
   return twins.get(key);
 }
@@ -1333,20 +1684,25 @@ function toRule(near, s, text, c, o) {
 function twinOn(s, text, c, o) {
   const rows = src.sheets[s].rows ?? [], same = rows.find((r) => r[c] === text && r[o]);
   if (same) return { text: same[o] };
-  const byHand = !ratio(s, c, o), own = named(text, c, at, byHand), all = own ? rows.filter((r) => r[o] && r[c]?.startsWith(own.stem) && named(r[c], c, s, byHand)?.stem === own.stem) : [], [near] = all, home = near && named(near[o], o, s, byHand), times = home && ratio(s, c, o, byHand);
+  const byHand = !ratio(s, c, o), own = named(text, c, at, byHand), name = own?.state && stemOf(text, c), whose = name?.length > own?.stem.length ? name : own?.stem, letter = (r) => named(r[c], c, s, byHand).state;
+  const all = own ? rows.filter((r) => r[o] && r[c]?.startsWith(whose) && named(r[c], c, s, byHand)?.stem === own.stem).slice(0, 40) : [], alike = own?.state ? all.filter((r) => letter(r) === own.state) : all, kinds = new Map();
+  for (const r of alike.length ? alike : all) { const n = named(r[o], o, s, byHand), k = n ? n.parts.map((t, i) => (i === n.tail.number || i === n.tail.type || i === n.tail.state ? '' : t)).join(' ') : ''; if (kinds.has(k)) kinds.get(k).push(r); else kinds.set(k, [r]); }
+  const [most, next] = [...kinds.values()].sort((x, y) => y.length - x.length), near = most?.[0], home = near && named(near[o], o, s, byHand), times = home && ratio(s, c, o, byHand);
   if (!times) return null;
   const number = String(Math.round(+own.number * times * 1e6) / 1e6), { parts, tail } = home;
   if (!/^\d+$/.test(number) || number.length > home.number.length) return null;
+  if (own.state && !alike.length && (tail.state < 0 || next)) return null; // the first SV of T1109: the code beside its V has no place for the S; the first code of pump S: A and B are not alike
   const put = { [tail.number]: number.padStart(home.number.length, '0') };
   if (tail.type >= 0) put[tail.type] = own.type;
   if (tail.state >= 0 && own.state) put[tail.state] = own.state;
-  return { text: parts.map((t, i) => put[i] ?? t).join(''), rows: all.slice(0, 40) };
+  const rule = ruleOf(c, o).of(text); // a letter in front of the type that this equipment has not had, or a size that every component has for itself
+  return { text: parts.map((t, i) => put[i] ?? t).join(''), rows: all, unsure: ((!alike.length || s !== at) && !!rule?.unsure) || !!rule?.boxes.some((b) => b.loose) || (next?.length === most.length && !complete(rule)) };
 }
 
 // ---- Excel: the rule between two columns ---------------------------------------------------------------
 // M05 … E around the short code, a number that goes with the equipment: learned from all sheets that have both columns.
 // When this sheet does not go by it, from this sheet alone.
-const couples = (s, c, o) => (s.some ?? []).flatMap((r) => (r[c] && r[o] ? [[r[c], r[o]]] : []));
+const couples = (s, c, o) => (s.some ?? []).flatMap((r) => (r[c] && r[o] ? [[r[c], r[o], s]] : []));
 const complete = (x) => (x?.text.every((ch) => ch !== null) ? x.text.join('') : null);
 function ruleOf(c, o, s = at) {
   const key = c + ' ' + o, have = src.sheets.filter((s) => s.rows).length, old = rules.get(key);
@@ -1360,35 +1716,52 @@ function ruleOf(c, o, s = at) {
 }
 // What the rule says about a code, with what was typed by hand for this piece of equipment put in.
 function ruled(text, c, o) {
-  const rule = ruleOf(c, o), x = rule.of(text), own = byHand(text, c, o);
+  const rule = ruleOf(c, o), x = rule.of(text), all = typedFor(text, c, o), own = all[0];
   if (!own) return x;
-  const [a, b, way] = own, y = a === text ? x : rule.of(a), places = y && typedIn(y, b)?.filter(([i, j]) => a === text || !y.boxes.some((m) => m.loose && m.i < j && m.j > i));
-  if (x && places) { const z = putIn(x, moved(places, y.text, x.text)); return { ...z, boxes: z.boxes.filter((m) => way || m.value === undefined), unsure: false }; }
+  // What belongs to one component only, or to another letter at the end, does not count for this one.
+  const [a, b, way, book] = own, kind = (t) => t.slice(stemOf(t, c).length).replace(/\d+/g, ''), y = a === text ? x : rule.of(a), places = y && typedIn(y, b)?.filter(([i, j]) => a === text || !y.boxes.some((m) => m.i < j && m.j > i && (m.loose || (m.kind && kind(a) !== kind(text)))));
+  if (x && places) { const z = putIn(x, moved(places, y.text, x.text)); return { ...z, boxes: z.boxes.filter((m) => way || m.value === undefined), unsure: false, usual: x.lengths?.has(z.text.length) ? z.text.length : x.text.length }; }
+  if (x && book !== src.name) return x; // typed for a workbook where the codes are built in another way
   // The rule does not know such codes at all: the pair itself is one.
   if (a === text) return { text: [...b], from: [], boxes: [{ i: 0, j: b.length, digits: false, most: 60, values: [], value: b }], unsure: false };
-  const z = R.learn([own], endsOf(c)).of(text);
-  return z ? { ...z, unsure: false } : x;
+  for (const pair of rule.joined ? all : []) { const both = rule.joined(pair, text); if (both) return both; }
+  const z = R.learn([own], endsOf(c)).of(text), zero = (t) => named(t, c, at)?.number[0] === '0';
+  return z ? { ...z, unsure: rule.loose(kind(a) === kind(text)) || (zero(a) !== zero(text) && !zeros(c, o)) } : x && { ...x, unsure: true };
 }
-// The pair that was typed by hand for this piece of equipment, the newest one: [its code in c, its code in o, true: the one in o was typed]
-function byHand(text, c, o) {
-  const stem = stemOf(text, c);
-  for (const l of [...S().taught].reverse()) {
-    const [a, b, way] = l.from === c && l.to === o ? [l.a, l.b, true] : l.from === o && l.to === c ? [l.b, l.a, false] : [];
-    if (a && (a === text || (stem && stemOf(a, c) === stem))) return [a, b, way];
+// Does the number beside 01 begin with a zero as well?
+function zeros(c, o, s = at) {
+  const key = [s, c, o, 'zeros'].join(' ');
+  if (!pairs.has(key)) {
+    const first = couples(src.sheets[s], c, o).slice(0, 4000).filter(([a]) => named(a, c, s)?.number[0] === '0').slice(0, 200);
+    pairs.set(key, first.filter(([a, b]) => named(b, o, s)?.number[0] === '0' || (b.match(/\d+/g) ?? []).some((t) => t[0] === '0' && +t && +t % +named(a, c, s).number === 0)).length >= first.length * .9);
   }
-  return null;
+  return pairs.get(key);
 }
+// The pairs that were typed by hand for this piece of equipment: [its code in c, its code in o, true: the one in o was typed, the workbook that was open]. First the one for this very code, then those with an end like this one, F01 beside V02, and the newest before the older ones.
+function typedFor(text, c, o) {
+  const stem = stemOf(text, c), end = (t) => look(t.slice(stemOf(t, c).length)), bare = (t) => t.replace(/0+/g, '0'), mine = end(text);
+  const far = ([a]) => (a === text ? 0 : end(a) === mine ? 1 : bare(end(a)) === bare(mine) ? 2 : 3);
+  const all = [...S().taught].reverse().flatMap((l) => (l.from === c && l.to === o ? [[l.a, l.b, true, l.book]] : l.from === o && l.to === c ? [[l.b, l.a, false, l.book]] : [])).filter(([a]) => a === text || (stem && stemOf(a, c) === stem));
+  return all.length > 1 ? all.sort((x, y) => far(x) - far(y)) : all;
+}
+const byHand = (text, c, o) => typedFor(text, c, o)[0] ?? null;
+// The name of the equipment. P1101A and P1101B are two when the rule has learned it; G and L of one pump are not.
 function stemOf(text, c = S().column) {
   const key = [at, c, text, 'stem'].join(' ');
-  if (!pairs.has(key)) pairs.set(key, text.slice(0, endsOf(c)(text)[0]));
-  return pairs.get(key);
+  if (!twins.has(key)) { const o = partner(c), name = text.slice(0, (o && ruleOf(c, o).of(text)?.end) ?? endsOf(c)(text)[0]); twins.set(key, name); }
+  return twins.get(key);
 }
 // Where a code says something else than the rule, or the rule says nothing: [from, to, what is there]. null: it does not go by this rule at all.
 function typedIn(y, b) {
   const n = y.text.length, places = [];
-  if (b.length !== n) {
-    const [box] = y.boxes, end = b.length - (n - box?.j);
-    return y.boxes.length === 1 && end > box.i && y.text.every((ch, p) => (p >= box.i && p < box.j) || ch === (p < box.i ? b[p] : b[p + b.length - n])) ? [[box.i, box.j, b.slice(box.i, end)]] : null;
+  if (b.length !== n) { // a text longer or shorter than its box: what stands between the boxes tells where each one ends
+    const plain = (i, j) => y.text.slice(i, j).join('').replace(/[^A-Za-z\d]/g, '\\$&');
+    for (const begins of [(m) => m.i, (m) => m.i - (m.over ?? 0)]) { // the number may cover the figures in front of its box: D100 beside D98
+      const at = y.boxes.map((m, k) => plain(y.boxes[k - 1]?.j ?? 0, begins(m)) + (m.digits ? '(\\d+?)' : '(.+?)'));
+      const found = at.length && new RegExp(`^${at.join('')}${plain(y.boxes.at(-1)?.j ?? n)}$`).exec(b);
+      if (found) return y.boxes.map((m, k) => [begins(m), m.j, found[k + 1]]);
+    }
+    return null;
   }
   let other = 0;
   y.text.forEach((ch, p) => {
@@ -1397,7 +1770,8 @@ function typedIn(y, b) {
     const l = places.at(-1);
     if (l?.[1] === p) { l[1]++; l[2] += b[p]; } else places.push([p, p + 1, b[p]]);
   });
-  return other > Math.max(2, n / 3) ? null : places;
+  const over = places.length === 1 && y.boxes.some((m) => places[0][0] <= m.i && places[0][1] === m.j); // a long number, over what stood in front of its box
+  return other > Math.max(2, n / 3) && !over ? null : places;
 }
 // The same places in another code of the equipment: as far from the beginning or from the end, whichever is alike.
 function moved(places, a, b) {
@@ -1413,7 +1787,7 @@ function putIn(x, places) {
     const more = t.length - (j - i), old = boxes.find((b) => b.i < j && b.j > i);
     text = [...text.slice(0, i), ...t, ...text.slice(j)];
     from = [...from.slice(0, i), ...Array(t.length).fill(-1), ...from.slice(j)];
-    boxes = [...boxes.filter((b) => b.j <= i), { i, j: j + more, digits: old?.digits ?? /^\d+$/.test(t), most: Math.max(old?.most ?? 5, t.length), values: old?.values ?? [], loose: old?.loose, value: t }, ...boxes.filter((b) => b.i >= j).map((b) => ({ ...b, i: b.i + more, j: b.j + more }))];
+    boxes = [...boxes.filter((b) => b.j <= i), { i, j: j + more, digits: old?.digits ?? /^\d+$/.test(t), least: old?.digits ? (old.least ?? old.j - old.i) + old.i - i : old?.least, most: Math.max(old?.most ?? 5, t.length), over: Math.max(0, (old?.over ?? 0) - (old ? old.i - i : 0)), values: old?.values ?? [], loose: old?.loose, value: t }, ...boxes.filter((b) => b.i >= j).map((b) => ({ ...b, i: b.i + more, j: b.j + more }))];
   }
   return { ...x, text, from, boxes };
 }
@@ -1421,7 +1795,7 @@ function putIn(x, places) {
 function endsOf(c, s = at) {
   const seen = new Map();
   return (text) => {
-    const k = form(text);
+    const k = known.has(text) || built(text, c, s) ? form(text) : look(text); // T1201F1 is as long as T101F10, but its end begins elsewhere
     if (!seen.has(k)) {
       const x = named(text, c, s), upTo = (i) => x.parts.slice(0, i).join('').length;
       seen.set(k, !x ? [text.length] : x.tail.state >= 0 && x.tail.state < x.tail.type ? [upTo(x.tail.from), upTo(x.tail.type)] : [upTo(x.tail.from)]);
@@ -1455,8 +1829,8 @@ const home = () => (now.tail.type >= 0 ? now.tail.type : now.tail.number >= 0 ? 
 function numbers() {
   const { parts, tail, kind } = now, mine = form(now.text), here = all().filter((x) => x.p[x.tail.number]).map((x) => ({ t: x.p[x.tail.number], like: x.form === mine })), widths = new Set(here.map((x) => x.t.length));
   const zeros = widths.size < 2 || here.some((x) => x.t.length > 1 && x.t[0] === '0'); // 01 02 … 10, not 1 2 … 10
-  const width = Math.min(9, zeros ? (now.was ?? parts[tail.number]).length || 2 : Math.max(...widths)), step = K.stepOf(here.filter((x) => x.like).map((x) => +x.t), width);
-  const before = parts.slice(0, tail.from).join(''), stem = before.slice(0, before.length - now.lead), state = !!now.lead || (tail.state >= 0 && tail.state < tail.type);
+  const width = Math.min(9, zeros ? (now.was ?? parts[tail.number]).length || 2 : Math.max(...widths)), near = here.filter((x) => x.like), step = K.stepOf((near.length ? near : here).map((x) => +x.t), width);
+  const pump = isPump(parts, tail), before = parts.slice(0, pump ? tail.type : tail.from).join(''), stem = before.slice(0, before.length - now.lead), state = !!now.lead || (!pump && tail.state >= 0 && tail.state < tail.type);
   const only = tail.type >= 0 && byLetter() ? parts[tail.type] : '', silent = idle(now.text, S().column, at);
   if (taken.stem !== stem + '\n' + only) taken = { stem: stem + '\n' + only, used: K.usedNumbers([known], stem, kind, state, only, silent) };
   const c = S().column, o = partner(c), list = S().list.map((x) => x[c] ?? found(x[o] ?? x.text, o, c, false).text ?? x.text ?? '');
@@ -1468,7 +1842,7 @@ function byLetter() {
   const key = at + S().column + ' by letter';
   if (!pairs.has(key)) {
     const seen = new Map();
-    for (const { p, tail } of all()) if (tail.type >= 0 && p[tail.number]) { const e = p.slice(0, tail.from).join(''), own = seen.get(e) ?? seen.set(e, { letters: new Set(), numbers: new Set(), pairs: new Set() }).get(e); own.letters.add(p[tail.type]); own.numbers.add(+p[tail.number]); own.pairs.add(p[tail.type] + +p[tail.number]); }
+    for (const { p, tail } of all()) if (tail.type >= 0 && p[tail.number]) { const e = p.slice(0, isPump(p, tail) ? tail.type : tail.from).join(''), own = seen.get(e) ?? seen.set(e, { letters: new Set(), numbers: new Set(), pairs: new Set() }).get(e); own.letters.add(p[tail.type]); own.numbers.add(+p[tail.number]); own.pairs.add(p[tail.type] + +p[tail.number]); }
     const more = [...seen.values()].filter((x) => x.letters.size > 1);
     pairs.set(key, more.length > 0 && more.filter((x) => x.pairs.size > x.numbers.size * 1.3).length > more.length * .5);
   }
@@ -1496,17 +1870,23 @@ function elsewhere(i, typed) {
 }
 // A sheet can have G only. The states of the whole workbook can be chosen all the same.
 function states(i) {
-  const k = view(now.text).seams[i - 1] ?? 0, n = now.text.length, mine = form(now.text), found = new Set();
-  for (const t of known) if (t.length === n && K.isState(t[k]) && !found.has(t[k]) && form(t) === mine) found.add(t[k]);
+  const k = view(now.text).seams[i - 1] ?? 0, n = now.text.length, mine = form(now.text), found = new Set(), pump = isPump(now.parts, now.tail);
+  for (const t of known) if (t.length === n && (pump ? /[A-DS]/i : /[GHLX]/i).test(t[k]) && !found.has(t[k]) && form(t) === mine) found.add(t[k]);
   return [...found];
 }
 
-function choose(i, text) {
-  const { parts, tail } = now;
+function choose(i, text, was = now.parts[i]) {
+  const { parts, tail } = now, c = S().column, o = partner(c), before = parts.map((t, k) => (k === i ? was : t)).join('');
+  // The number that was typed for the other column is corrected here before anything was added with it: it still belongs to the same equipment.
+  const own = o && text && i < tail.from && now.row?.[c] !== before && !S().list.some((e) => e[c] && stemOf(e[c], c) === stemOf(before, c)) && S().taught.some((l) => l.from === o && l.to === c && stemOf(l.b, c) === stemOf(before, c)) ? found(before, c, o).text : null;
   parts[i] = now.mine[i] = text;
   if (i === tail.number) { now.hand = true; return; }
   if (i === tail.state) now.made = parts.slice(0, i + 1).join('\n');
   if (i !== tail.type) { follow(i); now.hand = now.hand && tail.number >= 0 && !numbers().used.has(+parts[tail.number]); } // a number chosen by hand stays as long as it is free
+  if (own && !found(whole(), c, o, false).text) {
+    const x = ruleOf(c, o).of(whole()); // when the other code follows from this one, it is another piece of equipment
+    if (x && !complete(x) && x.text.length === own.length && x.text.every((ch, p) => ch === null || ch === own[p])) teach(o, c, own, whole());
+  }
   propose();
   now.on = i === tail.type ? (tail.number >= 0 ? tail.number : i) : after(i);
 }
@@ -1528,7 +1908,7 @@ function after(i) {
 }
 
 function itemFor() {
-  const text = whole(), c = S().column, o = partner(c), { heads } = sheet(), item = { col: c, [c]: text, cut: { [c]: lengths(now) }, heads: { [c]: heads[c] } }, there = beside(c, o);
+  const text = whole(), c = S().column, o = partner(c), { heads } = sheet(), item = { col: c, made: c, [c]: text, cut: { [c]: lengths(now) }, heads: { [c]: heads[c] } }, there = beside(c, o);
   if (there) { item[o] = there; item.cut[o] = lengths(view(there, o)); item.heads[o] = heads[o]; }
   return item;
 }
@@ -1537,8 +1917,10 @@ function addExcel() {
   const text = whole();
   if (!text.trim() || listed(text)) return;
   A.forgetUndo();
+  settle();
   remember();
   S().list.push(itemFor());
+  if (src.sheets.some((s) => !s.rows)) early.push(S().list.at(-1));
   now.hand = false;
   now.on = home();
   if (now.tail.type < 0) propose();
@@ -1550,34 +1932,50 @@ function other(a = whole()) {
   const c = S().column, o = partner(c);
   if (!o || !a.trim()) return null;
   const there = now.row?.[c] === a && now.row[o] ? { text: now.row[o], by: 'file' } : found(a, c, o);
-  if (there.by === 'file') { const x = rules.has(c + ' ' + o) ? ruleOf(c, o).of(a) : null; return { o, text: [...there.text], from: complete(x) === there.text ? x.from : [], boxes: [], unsure: false }; }
+  if (there.by === 'file') { const x = rules.has(c + ' ' + o) ? ruleOf(c, o).of(a) : null; return { o, text: [...there.text], from: complete(x) === there.text ? x.from : [], boxes: [], unsure: !!there.unsure }; }
   const x = ruled(a, c, o) ?? { text: [null], from: [-1], boxes: [{ i: 0, j: 1, digits: false, most: 60, values: [] }], unsure: false }, mine = given?.stem === c + stemOf(a) ? given.values : [];
   const y = putIn(x, x.boxes.flatMap((b, k) => (b.value === undefined && mine[k] && (!b.loose || given.a === a) ? [placeOf(x, k, mine[k])] : []))), back = found(complete(y), o, c);
-  return { o, ...y, unsure: y.unsure || (back.by === 'file' && back.text !== a) }; // in the file it stands beside another code
+  return { o, ...y, unsure: y.unsure || (back.by === 'file' && back.text !== a) || (y.boxes.length > 0 && claimed(complete(y), o, a, c)) }; // in the file it stands beside another code
 }
-// More figures than there is room for take the place of what stands before them.
-const placeOf = (x, k, t) => { const { i, j, digits } = x.boxes[k]; return [digits ? Math.max(x.boxes[k - 1]?.j ?? 0, Math.min(i, j - t.length)) : i, j, t]; };
+// What was typed is in the list already, beside another piece of equipment.
+function claimed(b, o, a, c) {
+  if (!b) return false;
+  const p = stemOf(b, o), q = stemOf(a, c);
+  return !!p && !!q && S().list.some((e) => e[o]?.startsWith(p) && e[c] && !e[c].startsWith(q) && stemOf(e[o], o) === p && stemOf(e[c], c) !== q) && ruleOf(c, o).of(a)?.roams() !== false;
+}
+// More figures than there is room for take the place of what stands before them. A word with X behind it is filled up with X, or takes the place of some.
+function placeOf(x, k, t) {
+  const { i, j, digits } = x.boxes[k];
+  if (digits) return [Math.max(x.boxes[k - 1]?.j ?? 0, i - Math.max(0, Math.min(x.boxes[k].over ?? 0, t.length - (j - i)))), j, t]; // over the figures in front of it, never over the D of D99
+  let more = 0, less = 0;
+  while (x.text[j + more] === 'X' && more < t.length - (j - i)) more++;
+  while (!more && /^\d$/.test(x.text[i - less - 1] ?? '') && /^\d+/.exec(t)?.[0].length > less + 1 && less < t.length - (j - i)) less++; // 10-A1A over 02-A1A
+  return [i - less, j + more, x.text[j] === 'X' ? t.padEnd(j - i, 'X') : t];
+}
 let boxing = null; // the box that is being typed: { a, x, k, t }
+let early = []; // entries that were added while sheets were still missing
 let given = null; // what was typed as long as other boxes of the same code are open: { stem, values }
 function typeBox(k) {
   A.finish();
   const a = whole(), x = other(a), box = x?.boxes[k];
   if (!box) return;
-  boxing = { a, x, k, t: box.value ?? '' };
+  const was = x.text[box.j] === 'X' ? (box.value ?? '').replace(/X+$/, '') : box.value ?? '';
+  boxing = { a, x, k, was, t: was };
   A.write('twin', {
     kind: box.digits && !/\D/.test(boxing.t) ? 'digits' : 'text', max: box.most, over: true,
     get: () => boxing.t,
     set: (t) => { boxing.t = t; },
     draw: (marked, split) => { Object.assign(boxing, { marked, split }); drawTwin(); $('.tray').innerHTML = part('', box.values.length ? blocks(box.values, boxing.t) : ''); },
     done: () => give(boxing.t),
+    next() { const { boxes = [] } = other() ?? {}, open = [...boxes.keys()].filter((i) => i !== k && !boxes[i].value); if (open.length) typeBox(open.find((i) => i > k) ?? open[0]); },
   }, { byTap: true });
 }
 // What was typed counts for the whole piece of equipment, on this phone and from now on.
 function give(typed) {
-  const { a, x, k } = boxing, c = S().column, box = x.boxes[k], t = typed.trim();
+  const { a, x, k, was } = boxing, c = S().column, box = x.boxes[k], t = typed.trim();
   boxing = null;
-  if (t !== (box.value ?? '')) {
-    const y = t ? putIn(x, [placeOf(x, k, box.digits ? t.padStart(box.j - box.i, '0') : t)]) : null, b = complete(y);
+  if (t !== was) {
+    const y = t ? putIn(x, [placeOf(x, k, box.digits ? t.padStart(box.least ?? box.j - box.i, '0') : t)]) : null, b = complete(y);
     if (!b) given = { stem: c + stemOf(a), a, values: (y ?? x).boxes.map((m, i) => (t || i !== k ? m.value : undefined)) };
     if (b || !t) teach(c, x.o, a, b, box.loose);
   }
@@ -1586,24 +1984,43 @@ function give(typed) {
 // b: null: what was typed for this piece of equipment is forgotten. one: it was typed for this component only.
 function teach(from, to, a, b, one = false) {
   const stem = stemOf(a, from), mine = (text) => text === a || (stem && stemOf(text, from) === stem), partnerOf = (e) => found(e[from], from, to).text;
-  // Entries of the list that had to wait for it, or got what was typed before.
-  const wait = S().list.filter((e) => e[from] && e.col !== to && mine(e[from]) && (!e[to] || e[to] === partnerOf(e)));
-  S().taught = S().taught.filter((l) => !(l.from === from && l.to === to && mine(l.a)) && !(l.from === to && l.to === from && mine(l.b)));
-  if (b) S().taught = [...S().taught, { from, to, a, b }].slice(-300);
+  // Entries of the list that had to wait for it, or got what was typed before. Where one name stands for two pieces of equipment, U1 and U2, only the first kind.
+  // No code of the file is built like this one, so it was typed as a whole. Then what is in the list stays as it was seen, and so do the pairs that say the same about the equipment: F01 and N10.
+  const rule = ruleOf(from, to), whole = b && !rule.of(a), front = (x, y) => { const cut = stemOf(x, from).length, j = R.learn([[x, y]], endsOf(from)).of(x)?.from.findIndex((i) => i >= cut) ?? -1; return j < 0 ? y : y.slice(0, j); }, name = whole && front(a, b);
+  const stays = (l) => { const [x, y] = l.from === from ? [l.a, l.b] : [l.b, l.a]; return whole && x !== a && !rule.of(x) && front(x, y) === name; };
+  const old = S().taught.filter((l) => l.from === from && l.to === to && mine(l.a)).map((l) => stemOf(l.b, to)), apart = b && ruleOf(from, to).of(a)?.roams() === false;
+  const wait = S().list.filter((e) => e[from] && ((e.made ?? e.col) !== to || (!one && e[to] && old.includes(stemOf(e[to], to)))) && mine(e[from]) && (!e[to] || (!apart && !(whole && e[from] !== a) && e[to] === partnerOf(e))));
+  S().taught = S().taught.filter((l) => (!(l.from === from && l.to === to && mine(l.a)) && !(l.from === to && l.to === from && mine(l.b))) || stays(l));
+  if (b) S().taught = [...S().taught, { from, to, a, b, book: src.name }].slice(-300);
   twins = new Map();
   for (const e of wait) {
-    const t = partnerOf(e);
-    if (t) { e[to] = t; e.cut[to] = lengths(view(t, to)); e.heads[to] = sheet().heads[to]; if (e.wish === to) e.col = to; } else if (!one || e[from] === a) for (const own of [e, e.cut, e.heads]) delete own[to];
+    const t = !e[to] && ruled(e[from], from, to)?.unsure ? null : partnerOf(e); // what has to be looked at first does not go into the list by itself
+    if (t) { putBeside(e, to, t); continue; }
+    if ((one && e[from] !== a) || (e.made ?? e.col) === to) continue; // what an entry was put together in stays as it is
+    for (const own of [e, e.cut, e.heads]) delete own[to];
+    if (e.col === to) { e.col = from; e.wish = to; } // the other code is shown until this one is known again
   }
-  if (wait.some((e) => e.col === to)) A.tellList();
+  if (wait.some((e) => e.col === to || e.wish === to)) A.tellList();
   A.keep();
 }
-// A place that the code beside it does not speak of was changed (1F → 2F): that counts for the whole piece of equipment as well.
+function putBeside(e, c, text) { e[c] = text; e.cut[c] = lengths(view(text, c)); e.heads[c] = sheet().heads[c]; if (e.wish === c) e.col = c; }
+// A place that the code beside it does not speak of was changed (1F → 2F): that counts for the whole piece of equipment as well. Behind the equipment it is this component's own.
 function remember() {
   const c = S().column, o = partner(c), b = whole(), a = o && !rowOf(c) && found(b, c, o);
   if (!a?.text || a.by === 'file') return;
-  const back = found(a.text, o, c);
-  if (back.by !== 'file' && back.text !== b) teach(o, c, a.text, b);
+  const back = found(a.text, o, c), stem = stemOf(b, c);
+  if (back.by === 'file' || back.text === b) return;
+  if (!stem || !back.text?.startsWith(stem)) return teach(o, c, a.text, b);
+  // P9T213C → P9T213B, a letter right in front of the type: the code beside it has a box there.
+  const x = ruleOf(o, c).of(a.text), was = x && typedIn(x, back.text), box = was && typedIn(x, b)?.map(([i, j, t], k) => t !== was[k]?.[2] && x.boxes.find((m) => m.i <= i && m.j >= j)).find(Boolean);
+  if (box || !x) teach(o, c, a.text, b, box ? box.loose : true); // of a new length: there is only the pair that was typed
+}
+// Typed box by box, and complete only since the number was changed: it counts like a pair that was complete at once.
+function settle() {
+  const c = S().column, o = partner(c), a = whole();
+  if (!given || !o || rowOf(c) || found(a, c, o).text) return;
+  const x = other(a), b = complete(x);
+  if (b) teach(c, o, a, b, x.boxes.some((m) => m.loose));
 }
 // One line under the pieces. What the blue piece becomes there is lighter; what nobody knows is a box.
 function drawTwin(a) {
@@ -1612,10 +2029,11 @@ function drawTwin(a) {
   if (!x) return;
   const p = now.parts.slice(0, now.on).join('').length, q = p + (a ? a.length - now.parts.join('').length : 0) + now.parts[now.on].length;
   let html = '', chars = 0;
+  const begins = (b, n) => (b.digits && boxing?.k === n ? b.i - Math.max(0, Math.min(b.over ?? 0, boxing.t.length - (b.j - b.i))) : b.i); // a longer number covers the figures in front of its box, never the D of D99
   for (let j = 0; j < x.text.length;) {
-    const k = x.boxes.findIndex((b, n) => j === Math.min(b.i, b.digits && boxing?.k === n ? b.j - boxing.t.length : b.i)), b = x.boxes[k];
+    const k = x.boxes.findIndex((b, n) => j === begins(b, n)), b = x.boxes[k];
     if (b) {
-      const typing = boxing?.k === k, t = typing ? boxing.t : b.value ?? '', size = b.j - b.i, front = b.digits && t ? '0'.repeat(Math.max(0, size - t.length)) : t ? '' : '?'.repeat(size), [kept, fresh, behind] = typing && !boxing.marked && boxing.split[1] ? boxing.split : ['', t, ''];
+      const typing = boxing?.k === k, t = typing ? boxing.t : b.value ?? '', size = b.j - b.i, front = b.digits && t ? '0'.repeat(Math.max(0, (b.least ?? size) - t.length)) : t ? '' : '?'.repeat(size), [kept, fresh, behind] = typing && !boxing.marked && boxing.split[1] ? boxing.split : ['', t, ''];
       html += `<b data-box="${k}" class="${typing ? 'on' : ''}${typing && boxing.marked ? ' sel' : ''}"><i>${front}</i><i class="k">${esc(kept)}</i><s>${esc(fresh)}</s><i class="k">${esc(behind)}</i></b>`;
       chars += Math.max(size, t.length) + 1.6;
       j = b.j;
@@ -1623,7 +2041,7 @@ function drawTwin(a) {
     }
     const bright = x.from[j] >= p && x.from[j] < q && !boxing;
     let e = j + 1;
-    while (e < x.text.length && !x.boxes.some((y, n) => e === Math.min(y.i, y.digits && boxing?.k === n ? y.j - boxing.t.length : y.i)) && (x.from[e] >= p && x.from[e] < q && !boxing) === bright) e++;
+    while (e < x.text.length && !x.boxes.some((y, n) => e === begins(y, n)) && (x.from[e] >= p && x.from[e] < q && !boxing) === bright) e++;
     html += `<u${bright ? ' class="h"' : ''}>${esc(x.text.slice(j, e).join(''))}</u>`;
     chars += e - j;
     j = e;
@@ -1639,8 +2057,9 @@ function turn(c) {
   A.finish();
   const from = S().column;
   if (c === from) return;
+  if (now) settle();
   const row = now && rowOf(from), there = now && beside(from, c), big = cutting && twin(cutting, from, c);
-  if (now && !there) { const k = other()?.boxes.findIndex((b) => !b.value) ?? -1; return k < 0 ? say(`${c} 欄沒有對應的編號`) : typeBox(k); }
+  if (now && !there) { const k = cutting ? -1 : other()?.boxes.findIndex((b) => !b.value) ?? -1; return k < 0 ? say(`${c} 欄沒有對應的編號`) : typeBox(k); }
   if (now) remember();
   const role = now && ['type', 'number', 'state'].find((r) => now.tail[r] === now.on), hand = now?.hand;
   last = (row ? row[c] : twin(last, from, c)) ?? '';
@@ -1752,11 +2171,12 @@ function drawPieces(marked, split) {
 }
 function where(text) {
   const c = S().column, r = now.row?.[c] === text ? now.row : sheet().rows.find((x) => x[c] === text), usual = now.text.length;
-  if (r) return `${nameOf(sheet())}　第 ${r.n} 列`;
-  if (known.has(text)) { const s = src.sheets.find((x) => x.rows?.some((y) => y[c] === text)); return `${s ? nameOf(s) : '別張工作表'}已經有`; }
-  if (text.length !== usual) return `${text.length} 碼，原本 ${usual} 碼`;
+  if (r) return `${nameOf(sheet())}　第 ${r.n} 列` + (partner() && !r[partner()] ? `，${partner()} 空白` : '');
+  const x = other(text), look = x?.usual && x.usual !== x.text.length ? `，${x.o} ${x.text.length} 碼，原本 ${x.usual} 碼` : x?.unsure ? `，請核對 ${x.o}` : '';
+  if (known.has(text)) { const s = src.sheets.find((x) => x.rows?.some((y) => y[c] === text)); return `${s ? nameOf(s) : '別張工作表'}已經有${look}`; }
+  if (text.length !== usual) return `${text.length} 碼，原本 ${usual} 碼${look}`;
   const { type, number } = now.tail, taken = type >= 0 && number >= 0 && numbers().used.get(+now.parts[number]);
-  return taken && !listed(text) ? `${now.parts[number]} 已經是 ${taken}` : other(text)?.unsure ? `新編號，請核對 ${partner()}` : '新編號';
+  return taken && !listed(text) ? `${now.parts[number]} 已經是 ${taken}${look}` : `新編號${look}`;
 }
 
 const alphabet = (like) => [...(/[a-z]/.test(like) ? 'abcdefghijklmnopqrstuvwxyz' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')];
@@ -1812,12 +2232,14 @@ function pieceTray(i, typed) {
 // V15 typed at the letter is the letter and the number (15V where the number comes first); only 15: the letter stays.
 function typeNow(how) {
   const i = now.on, was = now.parts[i], digits = K.kindOf(was) === 'digits', filled = /X$/.test(was) || all().some(({ p }) => p.length === now.parts.length && /.XX$/.test(p[i]));
+  const size = i === now.tail.number ? Math.min(was.length, named(now.text, S().column, at, true)?.number.length ?? 9) : was.length; // 05 after 100 is 05 again
+  const beside = [now.parts[i - 1]?.slice(-1) ?? '', now.parts[i + 1]?.[0] ?? ''], free = i !== now.tail.number && !beside.some((ch) => /\d/.test(ch)) && beside.some((ch) => /[^A-Za-z\d]/.test(ch)); // the 101 of T-101 can become 1201
   now.was = was;
-  now.fill = (t) => (digits ? ['0'.repeat(Math.max(0, was.length - t.length)), ''] : ['', filled ? 'X'.repeat(Math.max(0, was.length - t.length)) : '']);
+  now.fill = (t) => (digits ? ['0'.repeat(Math.max(0, size - t.length)), ''] : ['', filled ? 'X'.repeat(Math.max(0, was.length - t.length)) : '']);
   if (filled) now.parts[i] = was.replace(/X+$/, '');
   const from = now.parts[i];
   A.write('piece', {
-    kind: digits ? 'digits' : 'text', max: digits ? Math.max(was.length + (i === now.tail.number), 2) : 40, over: !digits || i !== now.tail.number, // 5 at the number is 05, not the end of 14
+    kind: digits ? 'digits' : 'text', max: digits ? Math.max(was.length + (free ? 2 : i === now.tail.number ? 1 : 0), 2) : 40, over: !digits || i !== now.tail.number, // 5 at the number is 05, not the end of 14
     get: () => now.parts[i],
     set: (t) => { now.parts[i] = t; delete now.page; },
     draw: (marked, split) => { drawPieces(marked, split); drawTray(false, split ? split[1] : marked ? '' : now.parts[i]); },
@@ -1829,7 +2251,7 @@ function typeNow(how) {
       const place = now.tail.number, both = i !== now.tail.type || place < 0 ? null : ((digits ? /^(?<l>[A-Za-z]{1,3})(?<n>\d+)$/ : /^(?<l>[A-Za-z]{0,3})(?<n>\d+)$/).exec(t) ?? (place < i ? /^(?<n>\d+)(?<l>[A-Za-z]{1,3})$/.exec(t) : null))?.groups;
       if (both) { choose(i, both.l || was); now.parts[place] = numbers().text(+both.n); now.hand = true; }
       else if (t === from || lead + t + rest === was || (t === '' && i === now.tail.number)) now.parts[i] = was;
-      else choose(i, lead + t + rest);
+      else choose(i, lead + t + rest, was);
       draw();
     },
   }, how);
@@ -2003,6 +2425,7 @@ async function load(file, again = false) {
     if (mine !== turnNow) return;
     src = { name: file.name, book, sheets, look };
     given = null;
+    early = [];
     signs = reading = false;
     learn(book.texts());
     sheets.filter((s) => s.rows).forEach(note);
@@ -2012,9 +2435,23 @@ async function load(file, again = false) {
     if (!again) A.keepBook(file, () => src.book === book, (copy) => { source = copy; });
     // The other sheets follow in the background, for the filter.
     const wanted = columns();
-    for (const s of sheets) { if (!s.rows) await read(book, s, wanted).catch(() => Object.assign(s, { rows: [], heads: {}, part: true })); if (src.book !== book) return; await new Promise((go) => setTimeout(go)); }
+    // The rule between the columns is learned on the way, so that no tap has to wait for it.
+    const pause = (ms) => new Promise((go) => setTimeout(go, ms)), rule = async (ms) => { for (const c of columns()) { await pause(ms); if (src.book !== book) return; if (partner(c)) ruleOf(c, partner(c)); } };
+    let next = 1;
+    for (const [i, s] of sheets.entries()) {
+      if (!s.rows) await read(book, s, wanted).catch(() => Object.assign(s, { rows: [], heads: {}, part: true }));
+      if (src.book !== book) return;
+      await pause();
+      if (i + 1 >= next && i + 1 < sheets.length) { next = (i + 1) * 2; await rule(); if (src.book !== book) return; }
+    }
     if (query && $('.rows') && A.ready()) drawCodes();
-    for (const c of columns()) { await new Promise((go) => setTimeout(go, 50)); if (src.book !== book) return; if (partner(c)) ruleOf(c, partner(c)); }
+    await rule(50);
+    if (src.book !== book) return;
+    for (const e of early.splice(0)) { // the whole file may tell something else than its first sheets
+      const c = e.made, o = partner(c), t = o && S().list.includes(e) && !byHand(e[c], c, o) && twin(e[c], c, o);
+      if (t && t !== e[o]) { putBeside(e, o, t); A.tellList(); A.keep(); }
+    }
+    if (now && $('.twin') && !A.writing() && A.ready()) { drawTwin(whole()); $('.where').textContent = where(whole()); } // what was shown may have come from the first sheets only
   } catch (error) {
     if (mine === turnNow) failed(again ? '' : WRONG[error?.code] ?? '讀不了這個檔案');
   }
@@ -2173,7 +2610,12 @@ function changeList(change) {
   draw();
   if ($('.list')) $('.list').scrollTop = top;
   if (!$('[data-do=nolist]')) $('.body').innerHTML = ALONE;
-  A.offerUndo($('[data-do=nolist]'), () => { S().list = before; A.tellList(); draw(); }, () => { if (S().view === 'list' && !S().list.length) draw(); });
+  A.offerUndo($('[data-do=nolist]'), () => {
+    S().list = before;
+    for (const e of src.book ? before : []) { const o = columns().includes(e.col) && partner(e.col), t = o && !e[o] && byHand(e[e.col], e.col, o)?.[3] === src.name && found(e[e.col], e.col, o).text; if (t) putBeside(e, o, t); } // what was typed for the others meanwhile
+    A.tellList();
+    draw();
+  }, () => { if (S().view === 'list' && !S().list.length) draw(); });
 }
 // B or C for every entry that has both: other texts in the list of the app.
 function flip(c) {
