@@ -172,7 +172,12 @@ const K = (() => {
 const R = (() => {
   // 82T034 → where each run of letters, digits or marks ends: [2, 3, 6]
   const runs = (t) => [...t.matchAll(/[A-Za-z]+|\d+|[^A-Za-z\d]/g)].map((m) => m.index + m[0].length);
-  const look = (t) => t.replace(/[A-Za-z]/g, 'a').replace(/\d/g, '0');
+  // P1206-F01 → a0000-a00. All codes of a workbook go through here, so no regular expression.
+  function look(t) {
+    let s = '';
+    for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); s += c > 47 && c < 58 ? '0' : (c > 64 && c < 91) || (c > 96 && c < 123) ? 'a' : t[i]; }
+    return s;
+  }
   const sort = (ch) => (/\d/.test(ch ?? '') ? 1 : /[A-Za-z]/.test(ch ?? '') ? 2 : 0); // a figure, a letter or a mark
   const sorted = (list, key) => { const all = new Map(); for (const x of list) { const k = key(x); if (all.has(k)) all.get(k).push(x); else all.set(k, [x]); } return all; };
   // One slip of the pen among eight rows, or one row in a hundred, does not change a rule.
@@ -451,7 +456,7 @@ const R = (() => {
   // The code beside a, as far as the rows tell, or null: { text: its characters, null where they do not tell, from: for each the place in a, or -1,
   //   boxes: [{ i, j, digits, most, over, values }] what is to be typed, over: how many figures in front of it a longer number may cover, unsure: known from one piece of equipment only,
   //   end: where the name of the equipment ends in a, lengths: of the codes beside such ones, roams(): is a name on two sheets the same equipment (null: nothing tells) }
-  function of(groups, a, house, here = () => false) {
+  function of(groups, a, house, here) {
     const near = (g) => { let most = 0; for (const stem of g.stems.keys()) { let k = 0; while (k < stem.length && stem[k] === a[k]) k++; most = Math.max(most, k); } return most; };
     const states = groups.some((g) => g.signed); // where the file has GF01 and LF01, T12GF01 is not T12G with F01
     // Would the other code cut a number or a word of a in two? 2: yes, 1: P104XF01 where nothing has an X: who knows; the A of P104AF01 is the letter of a pump.
@@ -465,14 +470,21 @@ const R = (() => {
       return sort(a[k]) === 1 || own.length ? 2 : /^[A-D]$/i.test(a.slice(p, k)) && groups.some((h) => h.words.has(a.slice(k, q))) ? 0 : 1;
     })));
     const alike = groups.filter((g) => g.n === a.length && (!g.look || g.look === look(a)) && !(g.not.size && g.not.has(look(a))) && g.fitsIn(a, states) && torn(g) < 2 && !g.marks.some((ch, i) => ch && /[A-Za-z\d]/.test(a[i]))); // P101A-F1 is not built like P101-F10, nor T1201F1 like T101F10
+    // 7D310__T045LO01 is as long as M0470000110GF01 of another sheet and has nothing to do with it: what the codes of this sheet do counts.
+    if (here && !alike.some((g) => g.shapes.has(look(a)) || here(g))) {
+      const own = groups.filter(here), built = (l) => l.replace(/a+/g, 'a').replace(/0+/g, '0'), mine = built(look(a)), x = own.length ? whole(own, a) : null;
+      if (x || (own.length && !alike.some((g) => [...g.shapes].some((l) => built(l) === mine)))) return x ?? whole(groups, a);
+    }
     if (!alike.length) return whole(groups, a);
     // F009 is F9 beside it, T68XXX is T68: a zero or an X where this group always has something else, but another one, or the zero in front of it or the X behind it, does not take it over.
     const filling = (g, i) => g.from.includes(i) && (alike.some((h) => h !== g && h.left[i] === a[i]) || (a[i] === '0' && g.left[i - 1] === '0') || (a[i] === 'X' && g.left[i + 1] === 'X')) && !g.had(i, a[i]);
-    const large = Math.max(...alike.map((g) => g.rows)) / 20, fitting = alike.map((g) => ({ g, slip: g.rows < 3 && g.rows < large, odd: g.left.some((ch, i) => (ch && ch !== a[i]) || (!ch && filling(g, i))), known: g.stems.has(a.slice(0, g.end(a))), here: here(g), near: 0, strange: 0 }));
+    const large = Math.max(...alike.map((g) => g.rows)) / 20, off = (g, from = 0) => g.left.some((ch, i) => i >= from && ((ch && ch !== a[i]) || (!ch && filling(g, i))));
+    const fitting = alike.map((g) => ({ g, slip: g.rows < 3 && g.rows < large, odd: off(g), known: g.stems.has(a.slice(0, g.end(a))), here: !!here?.(g), near: 0, strange: 0 }));
     // P1101AV23 and T1102SV23 look alike: the ones that have had such a letter in front of the type come first.
     if (fitting.length > 1) { fitting.forEach((x) => { x.near = near(x.g); x.strange = [...x.g.sign(a)].filter((ch, i) => /[A-Za-z]/.test(ch) && !x.g.had(x.g.front(a) + i, ch)).length; }); fitting.sort((x, y) => x.slip - y.slip || x.odd - y.odd || y.known - x.known || x.strange - y.strange || y.here - x.here || y.near - x.near || y.g.rows - x.g.rows); }
     const { g, odd } = fitting[0], { own, digit } = g, end = g.end(a), put = new Map(), open = [];
-    let wide = null, changed = torn(g) > 0; // changed: a character that is the same on every row; nobody knows what that does to the other code
+    // P1105 is on another sheet, where the codes are built in another way than here: it may as well be a new one of this sheet.
+    let wide = null, changed = torn(g) > 0 || (!fitting[0].here && fitting.some((x) => x.here && !x.slip && !off(x.g, x.g.end(a)))); // changed: a character that is the same on every row; nobody knows what that does to the other code
     if (odd) for (let i = 0; i < a.length; i++) {
       if (filling(g, i)) return null;
       if (!g.left[i] || a[i] === g.left[i]) continue;
@@ -634,7 +646,7 @@ const R = (() => {
     return { text: [...text], from: [...text].map((_, j) => (before === null ? j + p : j < p || j >= p + a.length ? -1 : j - p)), boxes: [], roams: () => null, unsure: false };
   }
 
-  return { learn };
+  return { learn, look };
 })();
 
 // ==== xlsx reader: reads an .xlsx file inside the page. Nothing is uploaded. ====
@@ -1449,7 +1461,7 @@ const form = (t) => {
   return `${n}/${i - j}/${n - i}`;
 };
 // … and here by where there are letters and where digits, which is needed only when a sheet mixes two kinds.
-const look = (t) => t.replace(/[A-Za-z]/g, 'a').replace(/\d/g, '0');
+const look = R.look;
 function plan(text, c = S().column, s = at) {
   const of = (kind) => {
     const mine = kind(text), key = [s, c, mine].join(' '), like = (t) => kind(t) === mine;
@@ -1504,6 +1516,7 @@ function ofKind(kind) {
   }
   return books.get(key);
 }
+const ahead = () => { ofKind(look); }; // so that the first tap does not have to wait for it
 // Is a code of the file built like this one: letters, figures and marks in the same places?
 function built(text, c, s) {
   const mine = look(text), key = 'built ' + mine;
@@ -2452,6 +2465,8 @@ async function load(file, again = false) {
       if (t && t !== e[o]) { putBeside(e, o, t); A.tellList(); A.keep(); }
     }
     if (now && $('.twin') && !A.writing() && A.ready()) { drawTwin(whole()); $('.where').textContent = where(whole()); } // what was shown may have come from the first sheets only
+    await pause(50);
+    if (src.book === book) ahead();
   } catch (error) {
     if (mine === turnNow) failed(again ? '' : WRONG[error?.code] ?? '讀不了這個檔案');
   }
