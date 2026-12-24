@@ -22,21 +22,29 @@ const K = (() => {
     const n = codes[0].length, cuts = new Set();
     const share = (test) => { let hits = 0; for (const c of codes) if (test(c)) hits++; return hits / codes.length; };
     const most = (test) => share(test) >= .6;
+    const kinds = (from, to) => new Set(codes.map((c) => c.slice(from, to)));
     // At the end stands a number, or a number with one or two letters behind it (019F).
     let stop = n;
     while (stop > 1 && n - stop < 3 && most((c) => isLetter(c[stop - 1]))) stop--;
-    if (n - stop > 2 || !most((c) => isDigit(c[stop - 1]))) stop = n;
+    const behind = n - stop;
+    // F01-G, V01-A: a mark between them. Not in FT201-F and P102-F, where the letter behind is the type and the number names the equipment.
+    if (behind === 1 && most((c) => isMark(c[stop - 1]))) {
+      let k = stop - 1;
+      while (k > 0 && most((c) => isDigit(c[k - 1]))) k--;
+      if (k < stop - 1 && stop - k < 6 && most((c) => isLetter(c[k - 1])) && ([...kinds(stop, n)].every((t) => /[GHLX]/i.test(t)) || ([...kinds(stop, n)].every((t) => /[A-D]/i.test(t)) && kinds(k - 1, k).size > kinds(stop, n).size))) stop--;
+    }
+    const gap = n - stop - behind; // that mark
+    if (behind > 2 || !most((c) => isDigit(c[stop - 1]))) stop = n;
     let end = stop;
     while (end > 0 && most((c) => isDigit(c[end - 1]))) end--;
     if (stop - end > 5) end = stop - 3; // of a very long number the last three digits
-    else if (n > stop && n - end > 5) end = n - 5; // with letters behind it: what changes has five characters at most (01|001PG)
+    else if (n > stop && n - end - gap > 5) end = n - 5 - gap; // with letters behind it: what changes has five characters at most (01|001PG)
     for (let i = end; i < n; i += i < stop ? stop - i : 1) cuts.add(i);
     // The type before it: one letter, or two that belong together (FL VA PU). Before that, if there is one, the state (G L).
     let front = end;
     if (end < n && most((c) => isLetter(c[end - 1]) && !isFill(c, end - 1))) {
       front = end - 1;
       if (most((c) => isLetter(c[end - 2]))) {
-        const kinds = (from, to) => new Set(codes.map((c) => c.slice(from, to)));
         const first = kinds(end - 2, end - 1), second = kinds(end - 1, end), state = [...first].every((l) => /[GHLX]/i.test(l)), same = first.size === 1 && second.size > 1; // same: always the A of P101A
         const alone = state || same || (!pairs && kinds(end - 2, end).size > Math.max(first.size, second.size));
         // Three letters that belong together (VLV FLG): the first is not a state, and it changes with the two behind it or stands behind a mark.
@@ -427,14 +435,14 @@ const X = (() => {
   }
 
   // ---- finding the codes -----------------------------------------------------------------
-  // A code is one word of letters and digits (dashes and dots allowed); a long number counts too, a price, a date, a telephone number or an address does not.
+  // A code is one word of letters and digits (dashes and dots allowed, also the long dashes Office puts in by itself); a long number counts too, a price, a date, a telephone number or an address does not.
   // loose: short ones and ones with spaces (P-101 A FV 05) or Chinese as well; tried only when a workbook has nothing better.
   const DATE_OR_PHONE = /^(19|20)\d\d-\d\d?-\d\d?$|^0\d{1,3}-\d{3,4}-?\d{3,4}$/;
   const codeLike = (t, loose) => {
     if (t.length > 60 || !/\d/.test(t)) return false;
     const letters = /[A-Za-z]/.test(t);
-    if (loose && t.length > 3 && letters && /^[ -~\u3400-\u9fff]+$/.test(t)) return true;
-    return t.length > 4 && /^[!-~]+$/.test(t) && (letters ? !/^\w+:\/\/|@\w+\./.test(t) : /^[\d-]{8,}$/.test(t) && !DATE_OR_PHONE.test(t));
+    if (loose && t.length > 3 && letters && /^[ -~\u2010-\u2027\u2212\u3400-\u9fff]+$/.test(t)) return true;
+    return t.length > 4 && /^[!-~\u2010-\u2027\u2212]+$/.test(t) && (letters ? !/^\w+:\/\/|@\w+\./.test(t) : /^[\d-]{8,}$/.test(t) && !DATE_OR_PHONE.test(t));
   };
   // Figures only with marks between them (01-1205-0012, 12.305.0014), tried when a workbook has nothing else. Dates are left out, also 112.05.18 as written in Taiwan.
   const figureCode = (t) => t.length > 7 && /^\d+([./-]\d+){2,}$/.test(t) && !/^((19|20)?\d|1\d)\d[./-]\d\d?[./-]\d\d?$/.test(t);
@@ -533,7 +541,7 @@ const A = (() => {
   function fromExcel() {
     const found = new Map();
     for (const x of state.list) if (x.col !== PLAIN) found.set(x[x.col], [...(found.get(x[x.col]) ?? []), x]);
-    return Object.fromEntries([...found].map(([text, own]) => [text, own.every((x) => x === own[0] || JSON.stringify(x) === JSON.stringify(own[0])) ? own[0] : own]));
+    return Object.fromEntries([...found].map(([text, own]) => [text, own.length > 1 ? own : own[0]]));
   }
   function keep() {
     const { column, sheet, cuts, lower } = state, entries = stored ?? fromExcel();
@@ -557,7 +565,7 @@ const A = (() => {
   function takeList({ items }) {
     if (!stored && JSON.stringify(items) === JSON.stringify(texts())) return;
     const have = new Map(Object.entries(stored ?? fromExcel()).map(([text, own]) => [text, [own].flat().filter((x) => whole(x, text))]));
-    const take = (text) => { const own = have.get(text) ?? []; return own.length > 1 ? own.shift() : own[0]; };
+    const take = (text) => have.get(text)?.shift(); // each once: the same text put together in 原本 stays what it is
     forgetUndo();
     stored = null;
     state.list = items.map((text) => ({ ...(take(text) ?? { col: PLAIN, [PLAIN]: text, cut: { [PLAIN]: [text.length] } }) }));
@@ -742,6 +750,8 @@ const A = (() => {
   const on = (type, run, first = true) => addEventListener(type, (e) => { if (shown) run(e); }, first);
   // The second tap of a double tap must not hit what the first one has just brought to that place (完成 → the tab bar of the app under it).
   let last = { t: -1e9 }, late = false, onKey = false;
+  // What is left of a tap on the app that has brought this layer up (復原 in its own list → 清空 in here): a click without a finger landing in here first.
+  let came = -1e9;
   const held = new Set(); // the fingers of such taps and those on keys; another finger may rest on the app meanwhile
   function touches() {
     on('pointerdown', (e) => {
@@ -755,7 +765,7 @@ const A = (() => {
     // What is left of such a tap does not reach the app either.
     on('pointermove', (e) => { if (held.has(e.pointerId) && e.buttons && !root.contains(e.target)) stop(e); });
     on('pointerup', (e) => { if (held.has(e.pointerId) && !root.contains(e.target)) { release(); stop(e); } });
-    on('click', (e) => { if ((late || onKey) && e.detail) stop(e); });
+    on('click', (e) => { if ((late || onKey || (last.t < came && e.timeStamp - came < 700)) && e.detail) stop(e); });
     for (const type of ['pointerup', 'pointercancel', 'blur']) on(type, release, false);
 
     // Keys act the moment the finger lands, also when two fingers overlap. ⌫ repeats while held.
@@ -796,6 +806,7 @@ const A = (() => {
     const back = !shown, other = view !== state.view, turned = w !== wide;
     for (const [k, v] of Object.entries({ x, y, w, h, foot })) root.style.setProperty('--' + k, v + 'px');
     root.style.display = '';
+    if (back) came = performance.now();
     shown = true;
     wide = w;
     if (other) { finish(); $('.cover').hidden = true; state.view = view; }
@@ -918,7 +929,7 @@ let grown = false, signs = false; // signs: codes with - . / in them
 const onePerGroup = (list) => [...new Map(list.map((t) => [t.replace(/[A-Za-z]{0,3}\d{1,4}$/, ''), t])).values()];
 function book(n) {
   if (!books.has(n)) {
-    const all = onePerGroup([...known].filter((t) => t.length === n && /^[ -~\u3400-\u9fff]*\d[ -~\u3400-\u9fff]*$/.test(t) && (src.look?.loose || !t.includes(' ')))), every = Math.ceil(all.length / 1500);
+    const all = onePerGroup([...known].filter((t) => t.length === n && /^[ -~\u2010-\u2027\u2212\u3400-\u9fff]*\d[ -~\u2010-\u2027\u2212\u3400-\u9fff]*$/.test(t) && (src.look?.loose || !t.includes(' ')))), every = Math.ceil(all.length / 1500);
     books.set(n, all.filter((_, i) => i % every === 0));
   }
   return books.get(n);
@@ -987,13 +998,17 @@ function view(text, c = S().column, s = at) {
   }
   return views.get(key);
 }
-// V012A V012B: one letter in front of the number and one behind it. The type is the one that differs more on this sheet.
+// V012A V012B, V012-A: one letter in front of the number and one behind it. The type is the one that differs more on this sheet.
+// With a mark in front of the number as well (V-012-A) only when A to D stand behind it: in P-B-012-F the F is the type.
 function ends(text, parts, c, s) {
-  const tail = K.tailOf(parts), n = tail.number, one = (k) => /^[A-Za-z]$/.test(parts[k] ?? '');
-  if (n < 1 || tail.type !== n + 1 || tail.state >= 0 || !one(n - 1) || !one(n + 1)) return tail;
+  const tail = K.tailOf(parts), n = tail.number, one = (k) => /^[A-Za-z]$/.test(parts[k] ?? ''), mark = (k) => !!parts[k] && K.kindOf(parts[k]) === 'mark', apart = mark(n - 1), front = apart ? n - 2 : n - 1, back = mark(n + 1) ? n + 2 : n + 1;
+  if (n < 1 || tail.type !== back || tail.state >= 0 || !one(front) || !one(back) || (apart && !mark(front - 1))) return tail;
   const mine = form(text), key = [s, c, mine, 'ends'].join(' ');
-  if (!pairs.has(key)) { const a = parts.slice(0, n - 1).join('').length, b = a + 1 + parts[n].length, list = codes(c, s).map((r) => r[c]).filter((t) => form(t) === mine), kinds = (i) => new Set(list.map((t) => t[i])).size; pairs.set(key, kinds(a) > kinds(b)); }
-  return pairs.get(key) ? { state: n + 1, type: n - 1, number: n, from: n - 1 } : tail;
+  if (!pairs.has(key)) {
+    const list = codes(c, s).map((r) => r[c]).filter((t) => form(t) === mine), kinds = (k) => { const i = parts.slice(0, k).join('').length; return new Set(list.map((t) => t[i])); }, behind = kinds(back);
+    pairs.set(key, kinds(front).size > behind.size && (!apart || [...behind].every((t) => /[A-D]/i.test(t))));
+  }
+  return pairs.get(key) ? { state: back, type: front, number: n, from: front } : tail;
 }
 // The lengths of the blocks as they are seen.
 const lengths = ({ parts, glue }) => parts.reduce((list, t, i) => { if (glue[i]) list.push(list.pop() + t.length); else list.push(t.length); return list; }, []).filter(Boolean);
@@ -1042,8 +1057,9 @@ function twin(text, c, o) {
   if (!twins.has(key)) {
     // Only on sheets that have this equipment: working out the cuts of 150 sheets takes seconds. What follows the stem has one number at most; it can stand right behind the digits of the stem.
     const stem = text.slice(0, endOf(text, auto(text, c), c)), begins = [stem.replace(/\D+$/, ''), begin(stem)].map((x) => c + x);
-    let there = null;
-    for (const s of new Set([at, ...src.sheets.keys()])) if (begins.some((x) => src.sheets[s].begins?.has(x)) && (there = twinOn(s, text, c, o))) break;
+    const here = src.sheets[at].rows?.find((r) => r[c] === text); // its other cell, also when it is empty
+    let there = here?.[o] ?? null;
+    if (!here) for (const s of new Set([at, ...src.sheets.keys()])) if (begins.some((x) => src.sheets[s].begins?.has(x)) && (there = twinOn(s, text, c, o))) break;
     twins.set(key, there);
   }
   return twins.get(key);
@@ -1064,10 +1080,13 @@ function twinOn(s, text, c, o) {
 // ---- Excel: the code being changed -----------------------------------------------------------------
 // now = { text: as it was picked, parts, glue, tail: { state, type, number, from }, on: the blue piece, hand: number chosen by hand,
 //   mine: the pieces as the person picked or chose them, lead: how much of the end stands in the piece before the tail (000010G|F01),
-//   kind: letters in the type }
+//   kind: letters in the type, row: the row that was tapped }
 // and while a piece is typed: was = the piece before, fill = [what comes in front, what comes behind] of a text too short.
 let now = null, last = '', query = '', place = 0, cutting = null, back = false; // back: the list has not been seen since the last pick
 const whole = () => now.parts.join('');
+// The other column of the code on the screen: of the row that was tapped, as long as nothing is changed. Two rows can have the same code in one column.
+const rowOf = (c) => (now.row?.[c] === whole() ? now.row : null);
+const beside = (c, o) => (rowOf(c) ? now.row[o] ?? null : twin(whole(), c, o));
 const isMark = (i) => now.parts[i] !== '' && K.kindOf(now.parts[i]) === 'mark';
 
 function pick(text) {
@@ -1155,8 +1174,8 @@ function after(i) {
   return i < now.tail.from || i === now.tail.state ? home() : i;
 }
 
-function itemFor(text) {
-  const c = S().column, o = partner(c), { heads } = sheet(), item = { col: c, [c]: text, cut: { [c]: lengths(now) }, heads: { [c]: heads[c] } }, there = twin(text, c, o);
+function itemFor() {
+  const text = whole(), c = S().column, o = partner(c), { heads } = sheet(), item = { col: c, [c]: text, cut: { [c]: lengths(now) }, heads: { [c]: heads[c] } }, there = beside(c, o);
   if (there) { item[o] = there; item.cut[o] = lengths(view(there, o)); item.heads[o] = heads[o]; }
   return item;
 }
@@ -1165,7 +1184,7 @@ function addExcel() {
   const text = whole();
   if (!text.trim() || listed(text)) return;
   A.forgetUndo();
-  S().list.push(itemFor(text));
+  S().list.push(itemFor());
   now.hand = false;
   now.on = home();
   if (now.tail.type < 0) propose();
@@ -1178,15 +1197,15 @@ function turn(c) {
   A.finish();
   const from = S().column;
   if (c === from) return;
-  const there = now && twin(whole(), from, c), big = cutting && twin(cutting, from, c);
+  const row = now && rowOf(from), there = now && beside(from, c), big = cutting && twin(cutting, from, c);
   if (now && !there) return say(`${c} 欄沒有對應的編號`);
   const role = now && ['type', 'number', 'state'].find((r) => now.tail[r] === now.on), hand = now?.hand;
-  last = twin(last, from, c) ?? '';
+  last = (row ? row[c] : twin(last, from, c)) ?? '';
   S().column = wish = c;
   table = null;
   now = null;
   if (cutting) { endCut(); cutting = big || codes()[0]?.[c] || null; }
-  if (there) { pick(there); now.hand = hand; if (role && now.tail[role] >= 0) now.on = now.tail[role]; }
+  if (there) { pick(there); now.row = row; now.hand = hand; if (role && now.tail[role] >= 0) now.on = now.tail[role]; }
   A.keep();
   draw();
 }
@@ -1287,7 +1306,7 @@ function drawPieces(marked) {
   $('.where').textContent = where(text);
 }
 function where(text) {
-  const c = S().column, r = sheet().rows.find((x) => x[c] === text), usual = now.text.length;
+  const c = S().column, r = now.row?.[c] === text ? now.row : sheet().rows.find((x) => x[c] === text), usual = now.text.length;
   if (r) return `${nameOf(sheet())}　第 ${r.n} 列`;
   if (known.has(text)) { const s = src.sheets.find((x) => x.rows?.some((y) => y[c] === text)); return `${s ? nameOf(s) : '別張工作表'}已經有`; }
   if (text.length !== usual) return `${text.length} 碼，原本 ${usual} 碼`;
@@ -1345,7 +1364,7 @@ function pieceTray(i, typed) {
 }
 
 // 打字: the blue piece is typed. A shorter word is filled up with X, a shorter number with zeros, as in the piece before.
-// V15 typed at the letter is the letter and the number.
+// V15 typed at the letter is the letter and the number (15V where the number comes first); only 15: the letter stays.
 function typeNow(how) {
   const i = now.on, was = now.parts[i], digits = K.kindOf(was) === 'digits', filled = /X$/.test(was) || all().some(({ p }) => p.length === now.parts.length && /.XX$/.test(p[i]));
   now.was = was;
@@ -1360,8 +1379,8 @@ function typeNow(how) {
       delete now.was;
       delete now.fill;
       delete now.page;
-      const both = i === now.tail.type && now.tail.number > i && /^([A-Za-z]{1,3})(\d+)$/.exec(t);
-      if (both) { choose(i, both[1]); now.parts[now.tail.number] = numbers().text(+both[2]); now.hand = true; }
+      const place = now.tail.number, both = i !== now.tail.type || place < 0 ? null : ((digits ? /^(?<l>[A-Za-z]{1,3})(?<n>\d+)$/ : /^(?<l>[A-Za-z]{0,3})(?<n>\d+)$/).exec(t) ?? (place < i ? /^(?<n>\d+)(?<l>[A-Za-z]{1,3})$/.exec(t) : null))?.groups;
+      if (both) { choose(i, both.l || was); now.parts[place] = numbers().text(+both.n); now.hand = true; }
       else if (t === was || (t === '' && i === now.tail.number)) now.parts[i] = was;
       else choose(i, lead + t + rest);
       draw();
@@ -1454,7 +1473,7 @@ const DO = {
   },
   uncut: () => setCuts([]),
   auto: () => setCuts(null),
-  done() { endCut(); if (now) { const { hand } = now; pick(whole()); now.hand = hand; } draw(); },
+  done() { endCut(); if (now) { const { hand, row } = now; pick(whole()); Object.assign(now, { hand, row }); } draw(); },
   find: () => (A.writing() === 'find' ? A.mark() : A.write('find', { get: () => query, set: (t) => { query = t; place = 0; }, draw: (marked) => { drawCodes(marked); $('.rows').scrollTop = place; }, done: () => drawCodes() }, { byTap: true })),
   nofind() { query = ''; place = 0; back = true; if (A.writing() === 'find') A.stopWriting(); draw(); },
   use() { A.finish(); pick(query.trim()); draw(); },
@@ -1462,7 +1481,7 @@ const DO = {
   type() { if (A.writing() !== 'piece') typeNow(); },
   add: () => addExcel(),
   copy: (b) => A.copy(lines()).then((ok) => A.tell(b, ok ? '已複製' : '沒有複製到')),
-  csv: (b) => A.saveFile('StrForge_Export.csv', lines()).then(() => A.tell(b, '已匯出'), () => A.tell(b, '沒有匯出')),
+  csv: (b) => A.saveFile('StrForge_Export.csv', inColumns()).then(() => A.tell(b, '已匯出'), () => A.tell(b, '沒有匯出')),
   nolist(b) { if (!A.takeBack(b)) changeList(() => []); },
 };
 
@@ -1477,6 +1496,7 @@ function tap(e) {
     if (s !== at) { at = s; table = null; place = 0; S().sheet = sheet().name; A.keep(); }
     last = text;
     pick(text);
+    now.row = src.sheets[s].rows[i];
     return draw();
   }
   if (d.flip) return flip(d.flip);
@@ -1622,6 +1642,15 @@ function openSheets() {
 
 // ==== list: everything collected, ready to copy or export ====
 const lines = () => S().list.map((x) => x[x.col] + '\n').join(''); // line ends as today
+// The file: the columns as they stand in the workbook, B and C side by side, one row for every entry, whichever of them the list shows.
+// What was put together in 原本 is a single text; it has a column of its own in front.
+const cell = (t) => (/[",\r\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t);
+function inColumns() {
+  const [plain, rows] = [true, false].map((want) => S().list.filter((x) => (x.col === 'text') === want));
+  const names = [...new Set(rows.flatMap((x) => Object.keys(x.cut)))].sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+  const columns = [...(plain.length ? [plain.map((x) => x.text)] : []), ...names.map((c) => rows.map((x) => x[c]))];
+  return Array.from({ length: Math.max(plain.length, rows.length) }, (_, i) => columns.map((texts) => cell(texts[i] ?? '')).join(',') + '\n').join('');
+}
 let listed_at = 0; // how far 清單 was scrolled
 // The heading of a column: on the open sheet, or as it was when the entry was made.
 const headOf = (c) => sheet()?.heads?.[c] ?? S().list.findLast((x) => x.heads?.[c])?.heads[c] ?? '';
